@@ -137,8 +137,10 @@
   "alerts.session": "Sesja (5h): alert po przekroczeniu",
   "alerts.weekly": "Tydzień/miesiąc: alert po przekroczeniu",
   "alerts.note": "Wartości procentowe oddzielone przecinkami; każda uruchamia alert raz na okres. Pasek jest zielony poniżej pierwszego poziomu, żółty od niego i czerwony tylko przy 100%. Zostaw puste, aby wyłączyć alerty.",
-  "alerts.sound_needs_input": "Dźwięk, gdy czeka na Ciebie",
-  "alerts.sound_done": "Dźwięk po zakończeniu",
+  "alerts.sound_needs_input": "Dźwięk przy pytaniu",
+  "alerts.sound_permission": "Dźwięk przy prośbie o zgodę",
+  "alerts.sound_done": "Dźwięk po zakończeniu głównego zadania",
+  "alerts.sound_subagent_done": "Dźwięk po zakończeniu pracy podagenta Codex",
   "alerts.sound_threshold": "Dźwięk po przekroczeniu poziomu",
   "alerts.listen": "Odsłuchaj",
 

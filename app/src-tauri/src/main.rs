@@ -66,8 +66,13 @@ struct Settings {
     alert_weekly: Vec<u8>,
     #[serde(default = "enabled")]
     sound_needs_input: bool,
+    /// Older versions shared the needs-input preference for permissions.
+    #[serde(default)]
+    sound_permission: Option<bool>,
     #[serde(default = "enabled")]
     sound_done: bool,
+    #[serde(default)]
+    sound_subagent_done: bool,
     #[serde(default = "enabled")]
     sound_threshold: bool,
     #[serde(default)]
@@ -187,7 +192,9 @@ impl Default for Settings {
             alert_session: default_thresholds(),
             alert_weekly: default_thresholds(),
             sound_needs_input: true,
+            sound_permission: Some(true),
             sound_done: true,
+            sound_subagent_done: false,
             sound_threshold: true,
             widget: WidgetSettings::default(),
             poll_minutes: default_poll_minutes(),
@@ -220,6 +227,7 @@ impl Settings {
             .and_then(|p| std::fs::read(p).ok())
             .and_then(|b| serde_json::from_slice(&b).ok())
             .unwrap_or_default();
+        settings.restore_sound_defaults();
         let accounts = ai_usage_core::sessions::state_dir()
             .and_then(|p| p.parent().map(|dir| dir.join("codex-accounts")));
         settings.restore_profiles(accounts.as_deref());
@@ -227,6 +235,40 @@ impl Settings {
             settings.check_updates = false;
         }
         settings
+    }
+
+    fn restore_sound_defaults(&mut self) {
+        self.sound_permission.get_or_insert(self.sound_needs_input);
+        self.sound_tones
+            .permission
+            .get_or_insert(self.sound_tones.needs_input);
+    }
+
+    // A scan can contain several completed agents, a main turn and a
+    // question together. Choose at most one enabled tone in priority order.
+    fn session_sound(&self, alerts: &[alerts::Alert]) -> Option<Sound> {
+        [
+            (
+                AlertKind::NeedsInput,
+                self.sound_needs_input,
+                Sound::NeedsInput,
+            ),
+            (
+                AlertKind::Permission,
+                self.sound_permission.unwrap_or(self.sound_needs_input),
+                Sound::Permission,
+            ),
+            (AlertKind::Done, self.sound_done, Sound::Done),
+            (
+                AlertKind::SubagentDone,
+                self.sound_subagent_done,
+                Sound::SubagentDone,
+            ),
+        ]
+        .into_iter()
+        .find_map(|(kind, enabled, sound)| {
+            (enabled && alerts.iter().any(|a| a.kind == kind)).then_some(sound)
+        })
     }
 
     fn restore_profiles(&mut self, accounts: Option<&std::path::Path>) {
@@ -444,7 +486,9 @@ fn set_bar_format(app: AppHandle, format: BarFormat) -> Result<(), String> {
 fn set_sound_enabled(app: AppHandle, sound: Sound, enabled: bool) -> Result<(), String> {
     change_settings(&app, |s| match sound {
         Sound::NeedsInput => s.sound_needs_input = enabled,
+        Sound::Permission => s.sound_permission = Some(enabled),
         Sound::Done => s.sound_done = enabled,
+        Sound::SubagentDone => s.sound_subagent_done = enabled,
         Sound::Threshold => s.sound_threshold = enabled,
     })
     .map(|_| ())
@@ -968,23 +1012,14 @@ fn poll_sessions(app: &AppHandle) {
         .lock()
         .unwrap()
         .update(&mut sessions, settings.profiles());
-    i18n::localize_sessions(&mut sessions);
+    // Classify permissions before localization clears the typed details.
     let alerts = snapshot
         .alerts
         .lock()
         .unwrap()
         .update(&sessions, Instant::now());
-    // One sound per scan even if several sessions changed at once;
-    // needing the user wins over a finished turn.
-    let sound =
-        if settings.sound_needs_input && alerts.iter().any(|a| a.kind == AlertKind::NeedsInput) {
-            Some(Sound::NeedsInput)
-        } else if settings.sound_done && alerts.iter().any(|a| a.kind == AlertKind::Done) {
-            Some(Sound::Done)
-        } else {
-            None
-        };
-    if let Some(sound) = sound {
+    i18n::localize_sessions(&mut sessions);
+    if let Some(sound) = settings.session_sound(&alerts) {
         alert_sound(&settings, sound);
     }
     let alerts = if settings.mute.active() {
@@ -1037,8 +1072,8 @@ fn notification_icon(kind: AlertKind) -> Option<String> {
     });
     let (attention, done) = files.as_ref()?;
     Some(match kind {
-        AlertKind::NeedsInput => attention.clone(),
-        AlertKind::Done => done.clone(),
+        AlertKind::NeedsInput | AlertKind::Permission => attention.clone(),
+        AlertKind::Done | AlertKind::SubagentDone => done.clone(),
     })
 }
 

@@ -1,8 +1,9 @@
 //! Alert sounds, synthesised at runtime (no audio assets to ship).
 //!
 //! Each alert kind plays a tone the user picks; the defaults are:
-//! - needs input: `Bell`, two quick rising strikes played twice — urgent.
+//! - questions and permission requests: `Bell`, two quick rising strikes played twice.
 //! - done: `Chime`, a short rising major arpeggio — finished, no rush.
+//! - Codex subagent done: `Soft`, disabled by default.
 //! - usage level: `Soft`, two soft falling notes.
 
 use std::num::NonZero;
@@ -20,7 +21,9 @@ const RATE: u32 = 44_100;
 #[serde(rename_all = "snake_case")]
 pub enum Sound {
     NeedsInput,
+    Permission,
     Done,
+    SubagentDone,
     Threshold,
 }
 
@@ -42,8 +45,12 @@ const TONES: [Tone; 5] = [Tone::Bell, Tone::Chime, Tone::Soft, Tone::Ping, Tone:
 pub struct Tones {
     #[serde(default = "bell")]
     pub needs_input: Tone,
+    #[serde(default)]
+    pub permission: Option<Tone>,
     #[serde(default = "chime")]
     pub done: Tone,
+    #[serde(default = "soft")]
+    pub subagent_done: Tone,
     #[serde(default = "soft")]
     pub threshold: Tone,
 }
@@ -62,7 +69,9 @@ impl Default for Tones {
     fn default() -> Self {
         Self {
             needs_input: bell(),
+            permission: Some(bell()),
             done: chime(),
+            subagent_done: soft(),
             threshold: soft(),
         }
     }
@@ -72,7 +81,9 @@ impl Tones {
     pub fn get(&self, sound: Sound) -> Tone {
         match sound {
             Sound::NeedsInput => self.needs_input,
+            Sound::Permission => self.permission.unwrap_or(self.needs_input),
             Sound::Done => self.done,
+            Sound::SubagentDone => self.subagent_done,
             Sound::Threshold => self.threshold,
         }
     }
@@ -80,7 +91,9 @@ impl Tones {
     pub fn set(&mut self, sound: Sound, tone: Tone) {
         match sound {
             Sound::NeedsInput => self.needs_input = tone,
+            Sound::Permission => self.permission = Some(tone),
             Sound::Done => self.done = tone,
+            Sound::SubagentDone => self.subagent_done = tone,
             Sound::Threshold => self.threshold = tone,
         }
     }

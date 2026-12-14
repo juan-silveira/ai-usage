@@ -137,8 +137,10 @@
   "alerts.session": "会话 (5h)：超过时提醒",
   "alerts.weekly": "每周/每月：超过时提醒",
   "alerts.note": "用逗号分隔的百分比；每个数值在每个窗口内只提醒一次。进度条在第一个数值以下为绿色，达到后为黄色，仅在 100% 时为红色。留空则不提醒。",
-  "alerts.sound_needs_input": "需要你时发出声音",
-  "alerts.sound_done": "完成时发出声音",
+  "alerts.sound_needs_input": "提问时播放提示音",
+  "alerts.sound_permission": "请求权限时播放提示音",
+  "alerts.sound_done": "主任务完成时播放提示音",
+  "alerts.sound_subagent_done": "Codex 子代理完成时播放提示音",
   "alerts.sound_threshold": "超过某个数值时发出声音",
   "alerts.listen": "试听",
 

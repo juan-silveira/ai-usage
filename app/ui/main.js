@@ -250,11 +250,23 @@ barFormat.addEventListener("change", () => invoke("set_bar_format", { format: ba
 
 const soundToggles = {
   needs_input: document.getElementById("sound-needs-input"),
+  permission: document.getElementById("sound-permission"),
   done: document.getElementById("sound-done"),
+  subagent_done: document.getElementById("sound-subagent-done"),
   threshold: document.getElementById("sound-threshold"),
 };
 for (const [sound, box] of Object.entries(soundToggles)) {
-  box.addEventListener("change", () => invoke("set_sound_enabled", { sound, enabled: box.checked }));
+  box.addEventListener("change", async () => {
+    box.disabled = true;
+    try {
+      await invoke("set_sound_enabled", { sound, enabled: box.checked });
+    } catch (err) {
+      box.checked = !box.checked;
+      alert(String(err));
+    } finally {
+      box.disabled = false;
+    }
+  });
 }
 document.querySelectorAll("[data-preview]").forEach((btn) =>
   btn.addEventListener("click", () => invoke("preview_sound", { sound: btn.dataset.preview }))
@@ -492,12 +504,12 @@ invoke("get_settings").then((settings) => {
   checkUpdates.checked = settings.check_updates;
   pollEvery = settings.poll_minutes;
   pollMinutes.value = String(pollEvery);
-  soundToggles.threshold.checked = settings.sound_threshold;
+  for (const [sound, box] of Object.entries(soundToggles)) {
+    box.checked = settings[`sound_${sound}`];
+  }
   render();
   renderProviderBar();
   barFormat.value = settings.bar_format;
-  soundToggles.needs_input.checked = settings.sound_needs_input;
-  soundToggles.done.checked = settings.sound_done;
 });
 
 invoke("get_sessions").then((list) => {

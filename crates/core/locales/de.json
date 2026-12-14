@@ -137,8 +137,10 @@
   "alerts.session": "Sitzung (5h): benachrichtigen ab",
   "alerts.weekly": "Wöchentlich/monatlich: benachrichtigen ab",
   "alerts.note": "Durch Kommas getrennte Prozentwerte; jeder benachrichtigt einmal pro Zeitfenster. Die Leiste ist unterhalb der ersten Schwelle grün, ab dort gelb und erst bei 100% rot. Leer lassen für keine Benachrichtigungen.",
-  "alerts.sound_needs_input": "Ton, wenn sie dich braucht",
-  "alerts.sound_done": "Ton, wenn sie fertig ist",
+  "alerts.sound_needs_input": "Ton bei Fragen",
+  "alerts.sound_permission": "Ton bei Berechtigungsanfragen",
+  "alerts.sound_done": "Ton bei Abschluss der Hauptaufgabe",
+  "alerts.sound_subagent_done": "Ton bei Abschluss eines Codex-Unteragenten",
   "alerts.sound_threshold": "Ton bei Überschreiten einer Schwelle",
   "alerts.listen": "Anhören",
 

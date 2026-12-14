@@ -137,8 +137,10 @@
   "alerts.session": "Oturum (5sa): şu değer geçildiğinde uyar",
   "alerts.weekly": "Hafta/ay: şu değer geçildiğinde uyar",
   "alerts.note": "Virgülle ayrılmış yüzdeler; her biri pencere başına bir kez uyarır. Çubuk ilk seviyenin altında yeşil, o seviyeden itibaren sarı ve yalnızca %100'de kırmızıdır. Uyarıları kapatmak için boş bırakın.",
-  "alerts.sound_needs_input": "Sizi beklediğinde ses çal",
-  "alerts.sound_done": "Tamamlandığında ses çal",
+  "alerts.sound_needs_input": "Soru geldiğinde ses çal",
+  "alerts.sound_permission": "İzin istendiğinde ses çal",
+  "alerts.sound_done": "Ana görev bittiğinde ses çal",
+  "alerts.sound_subagent_done": "Codex alt aracısı bitirdiğinde ses çal",
   "alerts.sound_threshold": "Bir seviye geçildiğinde ses çal",
   "alerts.listen": "Dinle",
 

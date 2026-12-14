@@ -137,8 +137,10 @@
   "alerts.session": "セッション (5時間): 超えたら通知",
   "alerts.weekly": "週間・月間: 超えたら通知",
   "alerts.note": "カンマ区切りのパーセンテージ。それぞれ各期間につき1回だけ通知します。バーは最初のレベル未満では緑、以降は黄色、100%になると赤になります。空欄にすると通知しません。",
-  "alerts.sound_needs_input": "確認が必要なときに音を鳴らす",
-  "alerts.sound_done": "完了したときに音を鳴らす",
+  "alerts.sound_needs_input": "質問があるときの音",
+  "alerts.sound_permission": "許可を求められたときの音",
+  "alerts.sound_done": "メインタスク完了時の音",
+  "alerts.sound_subagent_done": "Codex サブエージェント完了時の音",
   "alerts.sound_threshold": "レベルを超えたときに音を鳴らす",
   "alerts.listen": "試聴",
 

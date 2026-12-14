@@ -137,8 +137,10 @@
   "alerts.session": "Sessione (5h): avvisa al superamento di",
   "alerts.weekly": "Settimanale/mensile: avvisa al superamento di",
   "alerts.note": "Percentuali separate da virgole; ciascuna avvisa una volta per finestra. La barra è verde sotto il primo livello, gialla da lì in poi e rossa solo al 100%. Lascia vuoto per non ricevere avvisi.",
-  "alerts.sound_needs_input": "Suono quando ha bisogno di te",
-  "alerts.sound_done": "Suono quando finisce",
+  "alerts.sound_needs_input": "Suono per le domande",
+  "alerts.sound_permission": "Suono per le richieste di autorizzazione",
+  "alerts.sound_done": "Suono al termine del compito principale",
+  "alerts.sound_subagent_done": "Suono al termine di un sottoagente Codex",
   "alerts.sound_threshold": "Suono al superamento di un livello",
   "alerts.listen": "Ascolta",
 

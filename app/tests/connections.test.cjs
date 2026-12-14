@@ -19,6 +19,8 @@ async function preferences(windows = []) {
   const settings = {
     providers, default_names: {}, widget: { providers: Object.keys(providers) }, mute: { mode: "off" },
     alert_session: [80], alert_weekly: [80], bar_format: "session_weekly", bar_reset: "off",
+    sound_needs_input: true, sound_permission: true, sound_done: true, sound_subagent_done: false,
+    sound_tones: { permission: "bell", subagent_done: "soft" },
   };
   const actions = [];
   const invoke = async (command, args) => {
@@ -32,6 +34,9 @@ async function preferences(windows = []) {
       }));
       case "get_sessions": return [];
       case "get_update": return {};
+      case "set_sound_enabled": actions.push([command, args.sound, args.enabled]); return;
+      case "set_sound_tone": actions.push([command, args.sound, args.tone]); return;
+      case "preview_sound": actions.push([command, args.sound]); return;
       case "set_codex_remaining": actions.push([command, args.remaining]); return;
       case "remove_profile": delete providers[args.provider]; break;
       case "logout": break;
@@ -39,10 +44,19 @@ async function preferences(windows = []) {
     }
     actions.push([command, args.provider]);
   };
+  const controls = { "select.tone": [], "[data-preview]": [] };
+  for (const sound of ["permission", "subagent_done"]) {
+    const tone = node("tone-" + sound);
+    tone.dataset.sound = sound;
+    controls["select.tone"].push(tone);
+    const preview = node("preview-" + sound);
+    preview.dataset.preview = sound;
+    controls["[data-preview]"].push(preview);
+  }
   const context = vm.createContext({
     console, setInterval() {}, I18N: { locales: [], locale: "pt-BR" },
     t: (key, params) => (translations[key] || key).replace("{name}", params?.name).replace("{pct}", params?.pct),
-    document: { getElementById: node, querySelectorAll: () => [], documentElement: node("root") },
+    document: { getElementById: node, querySelectorAll: (selector) => controls[selector] ?? [], documentElement: node("root") },
     window: { addEventListener() {}, __TAURI__: { core: { invoke }, event: { listen() {} } } },
   });
   for (const file of ["profiles.js", "main.js"]) {
@@ -93,6 +107,33 @@ test("Codex remaining percentage switches across cards, tab and menu preview", a
   assert.match(node("providers").innerHTML, /40% usado/);
   assert.match(node("tabs").innerHTML, />40%<\/span>/);
   assert.match(node("provider-bar").innerHTML, /30\/40%/);
+});
+
+test("subagent completions and permission requests have independent switches, tones and previews", async () => {
+  const { node, actions } = await preferences();
+  const html = readFileSync(join(__dirname, "../ui/index.html"), "utf8");
+  for (const sound of ["subagent_done", "permission"]) {
+    const id = "sound-" + sound.replaceAll("_", "-");
+    assert.ok(html.includes(`id="${id}"`));
+    assert.ok(html.includes(`data-sound="${sound}"`));
+    assert.ok(html.includes(`data-preview="${sound}"`));
+    const toggle = node(id);
+    assert.equal(toggle.checked, sound === "permission");
+    toggle.checked = !toggle.checked;
+    await toggle.change();
+    const tone = node("tone-" + sound);
+    assert.equal(tone.value, sound === "permission" ? "bell" : "soft");
+    tone.value = "pulse";
+    await tone.change();
+    await node("preview-" + sound).click();
+    assert.deepEqual(actions.splice(0), [
+      ["set_sound_enabled", sound, toggle.checked],
+      ["set_sound_tone", sound, "pulse"],
+      ["preview_sound", sound],
+    ]);
+    assert.equal(node("sound-done").checked, true);
+    assert.equal(node("sound-needs-input").checked, true);
+  }
 });
 
 test("disconnect keeps the named profile", async () => {

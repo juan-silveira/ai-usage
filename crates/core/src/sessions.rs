@@ -21,6 +21,8 @@ const STALE_AFTER_HOURS: i64 = 12;
 pub enum DetailKind {
     /// Asking permission; `detail` holds the tool, if known.
     Permission,
+    /// A permission notification already contains the message to display.
+    PermissionPrompt,
     Question,
     /// The turn ended with an error.
     Failed,
@@ -50,6 +52,8 @@ pub struct PendingQuestion {
 pub struct Session {
     pub provider: String,
     pub session_id: String,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub is_subagent: bool,
     pub cwd: String,
     /// Last path component of `cwd`, for display.
     pub project: String,
@@ -77,6 +81,7 @@ impl Session {
         Self {
             provider: provider.to_owned(),
             session_id: session_id.to_owned(),
+            is_subagent: false,
             project: project_name(cwd),
             title: None,
             cwd: cwd.to_owned(),
@@ -171,6 +176,13 @@ fn apply_hook_event_in(
         .and_then(|b| serde_json::from_slice(&b).ok());
     let cwd = str_field("cwd").unwrap_or_default();
     let mut session = existing.unwrap_or_else(|| Session::new(provider, session_id, cwd, now));
+    // SubagentStart is an event on the parent, not a child session.
+    if event != "SubagentStart"
+        && crate::providers::Profile::parse(provider)
+            .is_some_and(|p| p.kind == crate::providers::ProviderKind::Codex)
+    {
+        session.is_subagent |= crate::codex_questions::is_subagent(payload);
+    }
     // The agent's cwd follows `cd` inside the session; the project name stays
     // the directory the session started in so it doesn't flicker.
     if !cwd.is_empty() {
@@ -251,6 +263,9 @@ fn apply_hook_event_in(
             ) => {
                 session.state = SessionState::NeedsInput;
                 session.detail = str_field("message").map(str::to_string);
+                if str_field("notification_type") == Some("permission_prompt") {
+                    session.detail_kind = Some(DetailKind::PermissionPrompt);
+                }
             }
             // idle_prompt and the rest are reminders/info, not state changes.
             _ => return Ok(()),
@@ -377,6 +392,28 @@ mod tests {
     }
 
     #[test]
+    fn child_identity_survives_stop_and_does_not_leak_to_the_parent() {
+        let dir = temp_dir("child-hooks");
+        let now = Utc::now();
+        let apply =
+            |name, extra| apply_hook_event_in(&dir, "codex-3", &event(name, extra), now).unwrap();
+        apply("SubagentStart", json!({"parent_thread_id":"s1"}));
+        apply("Stop", json!({}));
+        assert!(!list_sessions_in(&dir, now)[0].is_subagent);
+        apply(
+            "SessionStart",
+            json!({"session_id":"s2","parent_thread_id":"s1"}),
+        );
+        apply("Stop", json!({"session_id":"s2"}));
+        let sessions = list_sessions_in(&dir, now);
+        assert_eq!(sessions.len(), 2);
+        for s in sessions {
+            assert_eq!(s.is_subagent, s.session_id == "s2");
+        }
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
     fn full_turn_lifecycle() {
         let dir = temp_dir("lifecycle");
         let t0 = Utc::now();
@@ -411,6 +448,10 @@ mod tests {
             SessionState::NeedsInput
         );
 
+        assert_eq!(
+            list_sessions_in(&dir, at(30))[0].detail_kind,
+            Some(DetailKind::PermissionPrompt)
+        );
         // idle reminders do not change state
         apply(
             "Notification",

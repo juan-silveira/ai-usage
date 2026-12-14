@@ -137,8 +137,10 @@
   "alerts.session": "Sessão (5h): avisar ao passar de",
   "alerts.weekly": "Semanal/mensal: avisar ao passar de",
   "alerts.note": "Porcentagens separadas por vírgula; cada uma avisa uma vez por janela. A barra fica verde abaixo da primeira faixa, amarela ao atingi-la e vermelha só em 100%. Deixe vazio para não avisar.",
-  "alerts.sound_needs_input": "Som quando precisa de você",
-  "alerts.sound_done": "Som quando conclui",
+  "alerts.sound_needs_input": "Som quando há uma pergunta",
+  "alerts.sound_permission": "Som ao pedir permissão",
+  "alerts.sound_done": "Som ao concluir a tarefa principal",
+  "alerts.sound_subagent_done": "Som quando um agente filho do Codex termina",
   "alerts.sound_threshold": "Som ao passar de uma faixa",
   "alerts.listen": "Ouvir",
 

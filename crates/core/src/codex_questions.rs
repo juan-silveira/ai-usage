@@ -17,6 +17,17 @@ const REPLY_TAG: &str = "<send_user_message_question_reply>";
 const REPLY_END: &str = "</send_user_message_question_reply>";
 const MAX_AGE: Duration = Duration::from_secs(12 * 60 * 60);
 
+/// Codex emits both thread_spawn and other subagent sources. A fork alone
+/// may be a separate user conversation, so it isn't evidence of a child.
+pub(crate) fn is_subagent(meta: &Value) -> bool {
+    meta["parent_thread_id"]
+        .as_str()
+        .is_some_and(|id| !id.trim().is_empty())
+        || !meta["source"]["subagent"].is_null()
+        || meta["source"] == "subagent"
+        || meta["thread_source"] == "subagent"
+}
+
 pub(crate) fn has_options(input: &Value) -> bool {
     input["questions"].as_array().is_some_and(|items| {
         !items.is_empty()
@@ -146,6 +157,8 @@ impl CodexQuestions {
                 continue;
             };
             let session = &mut sessions[index];
+            // Merge provenance even when a hook provides the latest turn state.
+            session.is_subagent |= log.is_subagent;
             if let Some(home) = home {
                 session.title = self.titles[home].names.get(id).cloned();
                 log.apply_turn(session);
@@ -224,6 +237,64 @@ mod tests {
     use super::*;
     use serde_json::json;
     use std::io::Write;
+
+    #[test]
+    fn child_metadata_is_independent_of_forks_and_project_paths() {
+        for meta in [
+            json!({"parent_thread_id":"root"}),
+            json!({"source":{"subagent":{"thread_spawn":{"parent_thread_id":"root","depth":2}}}}),
+            json!({"source":{"subagent":{"other":"worker"}}}),
+            json!({"thread_source":"subagent"}),
+        ] {
+            let mut log = Log::default();
+            log.record(&json!({"type":"session_meta","payload":meta}));
+            assert!(log.is_subagent);
+        }
+        for meta in [
+            json!({"source":"vscode","thread_source":"user","forked_from_id":"original"}),
+            json!({"source":"cli","parent_thread_id":null}),
+            json!({"cwd":"/same/project","parent_thread_id":""}),
+        ] {
+            assert!(!is_subagent(&meta));
+        }
+    }
+
+    #[test]
+    fn child_marker_reaches_open_desktop_and_hook_only_completions() {
+        let home = std::env::temp_dir().join(format!("ai-usage-child-{}", std::process::id()));
+        fs::create_dir_all(home.join("sessions")).unwrap();
+        let home = home.canonicalize().unwrap();
+        let path = home.join("sessions/rollout-child.jsonl");
+        let now = Utc::now();
+        let meta = json!({"type":"session_meta","timestamp":now,
+            "payload":{"id":"worker","parent_thread_id":"main","cwd":"/same/project"}});
+        let done = json!({"type":"event_msg","timestamp":now,"payload":{"type":"task_complete"}});
+        fs::write(&path, format!("{meta}\n{done}\n")).unwrap();
+        let mut tracker = CodexQuestions::default();
+        let mut desktop = Vec::new();
+        tracker.update_from(
+            &mut desktop,
+            std::iter::once(("codex-2".into(), home.clone(), false)),
+            &HashSet::from([path]),
+            now,
+        );
+        assert_eq!(desktop[0].state, SessionState::Done);
+        assert!(desktop[0].is_subagent);
+        let mut hook = Session::new("codex-2", "worker", "/same/project", now);
+        hook.state = SessionState::Done;
+        let mut sessions = vec![hook, Session::new("codex", "worker", "/same/project", now)];
+        tracker.update_from(
+            &mut sessions,
+            std::iter::once(("codex-2".into(), home.clone(), true)),
+            &HashSet::new(),
+            now,
+        );
+        assert_eq!(sessions.len(), 2);
+        for s in sessions {
+            assert_eq!(s.is_subagent, s.provider == "codex-2");
+        }
+        fs::remove_dir_all(home).unwrap();
+    }
 
     #[test]
     fn open_desktop_chat_tracks_turns_without_hooks_and_merges_permissions() {
@@ -443,6 +514,7 @@ struct Log {
     file_len: u64,
     modified: Option<SystemTime>,
     session_id: Option<String>,
+    is_subagent: bool,
     cwd: String,
     started_at: Option<DateTime<Utc>>,
     turn: Option<Turn>,
@@ -520,6 +592,7 @@ impl Log {
         match record["type"].as_str() {
             Some("session_meta") => {
                 self.session_id = p["id"].as_str().map(str::to_owned);
+                self.is_subagent |= is_subagent(p);
                 self.cwd = p["cwd"].as_str().unwrap_or_default().to_owned();
                 if self.started_at.is_none() {
                     self.started_at = record["timestamp"].as_str().and_then(|s| s.parse().ok());

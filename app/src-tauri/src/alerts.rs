@@ -7,9 +7,9 @@
 use std::collections::HashMap;
 use std::time::{Duration, Instant};
 
-use ai_usage_core::i18n::tf;
+use ai_usage_core::i18n::{session_detail, tf};
 use ai_usage_core::providers::Profile;
-use ai_usage_core::{Session, SessionState};
+use ai_usage_core::{DetailKind, Session, SessionState};
 use chrono::{DateTime, Utc};
 
 pub const REMINDER_EVERY: Duration = Duration::from_secs(120);
@@ -20,7 +20,16 @@ const LONG_TURN_SECS: i64 = 5 * 60;
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum AlertKind {
     NeedsInput,
+    Permission,
     Done,
+    SubagentDone,
+}
+
+fn input_kind(s: &Session) -> AlertKind {
+    match s.detail_kind {
+        Some(DetailKind::Permission | DetailKind::PermissionPrompt) => AlertKind::Permission,
+        _ => AlertKind::NeedsInput,
+    }
 }
 
 pub struct Alert {
@@ -76,7 +85,7 @@ impl AlertTracker {
                         t.reminders += 1;
                         t.last_alert = now;
                         alerts.push(Alert {
-                            kind: AlertKind::NeedsInput,
+                            kind: input_kind(s),
                             title: tf("alert.reminder", &[("name", &name)]),
                             body: describe(s),
                         });
@@ -89,7 +98,7 @@ impl AlertTracker {
                         match s.state {
                             // A new request while already waiting also alerts.
                             SessionState::NeedsInput => alerts.push(Alert {
-                                kind: AlertKind::NeedsInput,
+                                kind: input_kind(s),
                                 title: tf("alert.needs_input", &[("name", &name)]),
                                 body: describe(s),
                             }),
@@ -123,24 +132,29 @@ impl AlertTracker {
 }
 
 fn describe(s: &Session) -> String {
-    match &s.detail {
+    match session_detail(s) {
         Some(detail) => format!("{} — {detail}", s.project),
         None => s.project.clone(),
     }
 }
 
 fn done_alert(name: &str, s: &Session) -> Alert {
+    let kind = if s.is_subagent {
+        AlertKind::SubagentDone
+    } else {
+        AlertKind::Done
+    };
     let secs = s.last_turn_secs.unwrap_or(0);
     let mins = secs / 60;
     if secs >= LONG_TURN_SECS {
         Alert {
-            kind: AlertKind::Done,
+            kind,
             title: tf("alert.done_long", &[("name", &name), ("n", &mins)]),
             body: describe(s),
         }
     } else {
         Alert {
-            kind: AlertKind::Done,
+            kind,
             title: tf("alert.done", &[("name", &name)]),
             body: describe(s),
         }
@@ -155,6 +169,7 @@ mod tests {
         Session {
             provider: "claude".into(),
             session_id: "s".into(),
+            is_subagent: false,
             cwd: "/p/proj".into(),
             project: "proj".into(),
             title: None,
@@ -167,6 +182,73 @@ mod tests {
             last_turn_secs: Some(400),
             updated_at: DateTime::from_timestamp(updated_secs, 0).unwrap(),
         }
+    }
+
+    #[test]
+    fn child_sounds_are_independent_and_never_hide_requests_or_main_completions() {
+        use crate::{Settings, Sound};
+        let mut settings = Settings::default();
+        let mut tracker = AlertTracker::default();
+        let now = Instant::now();
+        tracker.update(&[], now);
+        let mut child = session(SessionState::Done, 1);
+        child.provider = "codex-2".into();
+        child.is_subagent = true;
+        let alerts = tracker.update(&[child.clone()], now);
+        assert_eq!(alerts[0].kind, AlertKind::SubagentDone);
+        assert_eq!(settings.session_sound(&alerts), None);
+        settings.sound_subagent_done = true;
+        settings.sound_done = false;
+        assert_eq!(settings.session_sound(&alerts), Some(Sound::SubagentDone));
+        let mut main = child.clone();
+        main.is_subagent = false;
+        main.session_id = "main".into();
+        child.session_id = "another-child".into();
+        child.last_turn_secs = Some(10);
+        let both = tracker.update(&[child.clone(), main], now);
+        assert_eq!(settings.session_sound(&both), Some(Sound::SubagentDone));
+        settings.sound_done = true;
+        assert_eq!(settings.session_sound(&both), Some(Sound::Done));
+        settings.sound_subagent_done = false;
+        assert_eq!(settings.session_sound(&both), Some(Sound::Done));
+        let mut question = child.clone();
+        question.state = SessionState::NeedsInput;
+        question.detail_kind = Some(DetailKind::Question);
+        let mut permission = question.clone();
+        permission.session_id = "permission".into();
+        permission.detail_kind = Some(DetailKind::Permission);
+        let mut requests = tracker.update(&[permission, question], now);
+        requests.extend(both);
+        assert_eq!(settings.session_sound(&requests), Some(Sound::NeedsInput));
+        settings.sound_needs_input = false;
+        assert_eq!(settings.session_sound(&requests), Some(Sound::Permission));
+        settings.sound_permission = Some(false);
+        assert_eq!(settings.session_sound(&requests), Some(Sound::Done));
+        settings.sound_done = false;
+        assert_eq!(settings.session_sound(&requests), None);
+    }
+
+    #[test]
+    fn legacy_settings_keep_input_preferences_and_new_switches_persist() {
+        use crate::{sound::Tone, Settings, Sound};
+        let mut settings: Settings = serde_json::from_value(serde_json::json!({
+            "sound_needs_input":false, "sound_done":true, "sound_tones":{"needs_input":"pulse"}
+        }))
+        .unwrap();
+        settings.restore_sound_defaults();
+        assert!(!settings.sound_subagent_done);
+        assert!(settings.sound_done);
+        assert_eq!(settings.sound_permission, Some(false));
+        assert_eq!(settings.sound_tones.get(Sound::Permission), Tone::Pulse);
+        settings.sound_subagent_done = true;
+        settings.sound_tones.set(Sound::SubagentDone, Tone::Ping);
+        settings.sound_needs_input = true;
+        let mut reopened: Settings =
+            serde_json::from_slice(&serde_json::to_vec(&settings).unwrap()).unwrap();
+        reopened.restore_sound_defaults();
+        assert!(reopened.sound_subagent_done);
+        assert_eq!(reopened.sound_tones.get(Sound::SubagentDone), Tone::Ping);
+        assert_eq!(reopened.sound_permission, Some(false));
     }
 
     #[test]

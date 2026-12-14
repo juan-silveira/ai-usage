@@ -326,6 +326,7 @@ mod tests {
         Session {
             provider: provider.into(),
             session_id: "s".into(),
+            is_subagent: false,
             cwd: "/p".into(),
             project: "p".into(),
             title: None,

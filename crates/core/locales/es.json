@@ -137,8 +137,10 @@
   "alerts.session": "Sesión (5h): avisar al superar",
   "alerts.weekly": "Semanal/mensual: avisar al superar",
   "alerts.note": "Porcentajes separados por comas; cada uno avisa una vez por ventana. La barra es verde por debajo del primer nivel, amarilla a partir de él y roja solo al 100%. Déjalo vacío para no recibir alertas.",
-  "alerts.sound_needs_input": "Sonido cuando te necesita",
-  "alerts.sound_done": "Sonido cuando termina",
+  "alerts.sound_needs_input": "Sonido al recibir una pregunta",
+  "alerts.sound_permission": "Sonido al solicitar permiso",
+  "alerts.sound_done": "Sonido al terminar la tarea principal",
+  "alerts.sound_subagent_done": "Sonido al terminar un subagente de Codex",
   "alerts.sound_threshold": "Sonido al superar un nivel",
   "alerts.listen": "Escuchar",
 

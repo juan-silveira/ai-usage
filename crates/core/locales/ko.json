@@ -137,8 +137,10 @@
   "alerts.session": "세션 (5시간): 초과 시 알림",
   "alerts.weekly": "주간/월간: 초과 시 알림",
   "alerts.note": "쉼표로 구분된 백분율; 각 값은 기간마다 한 번씩 알립니다. 막대는 첫 번째 값 미만에서는 초록색, 그 이상에서는 노란색, 100%에서만 빨간색으로 표시됩니다. 비워두면 알리지 않습니다.",
-  "alerts.sound_needs_input": "확인이 필요할 때 소리 재생",
-  "alerts.sound_done": "완료되었을 때 소리 재생",
+  "alerts.sound_needs_input": "질문 알림음",
+  "alerts.sound_permission": "권한 요청 알림음",
+  "alerts.sound_done": "기본 작업 완료 알림음",
+  "alerts.sound_subagent_done": "Codex 하위 에이전트 완료 알림음",
   "alerts.sound_threshold": "기준치를 초과할 때 소리 재생",
   "alerts.listen": "들어보기",
 

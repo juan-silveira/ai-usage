@@ -137,8 +137,10 @@
   "alerts.session": "Session (5h) : alerter au-delà de",
   "alerts.weekly": "Hebdomadaire/mensuel : alerter au-delà de",
   "alerts.note": "Pourcentages séparés par des virgules ; chacun alerte une fois par fenêtre. La barre est verte en dessous du premier seuil, jaune à partir de celui-ci et rouge uniquement à 100%. Laissez vide pour désactiver les alertes.",
-  "alerts.sound_needs_input": "Son quand une session a besoin de vous",
-  "alerts.sound_done": "Son à la fin",
+  "alerts.sound_needs_input": "Son pour les questions",
+  "alerts.sound_permission": "Son pour les demandes d’autorisation",
+  "alerts.sound_done": "Son à la fin de la tâche principale",
+  "alerts.sound_subagent_done": "Son à la fin d’un sous-agent Codex",
   "alerts.sound_threshold": "Son au franchissement d'un seuil",
   "alerts.listen": "Écouter",
 

@@ -137,8 +137,10 @@
   "alerts.session": "Session (5h): alert when passing",
   "alerts.weekly": "Weekly/monthly: alert when passing",
   "alerts.note": "Comma-separated percentages; each alerts once per window. The bar is green below the first level, yellow from it and red only at 100%. Leave empty for no alerts.",
-  "alerts.sound_needs_input": "Sound when it needs you",
-  "alerts.sound_done": "Sound when it finishes",
+  "alerts.sound_needs_input": "Sound for questions",
+  "alerts.sound_permission": "Sound for permission requests",
+  "alerts.sound_done": "Sound when the main task finishes",
+  "alerts.sound_subagent_done": "Sound when a Codex subagent finishes",
   "alerts.sound_threshold": "Sound when passing a level",
   "alerts.listen": "Listen",
 
