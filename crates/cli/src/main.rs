@@ -64,7 +64,9 @@ fn run_usage(args: &[String]) {
 /// Runs inside the agent's hook pipeline: must be silent and always succeed,
 /// so a problem here can never block or clutter the agent.
 fn run_hook(provider: Option<&str>) -> ExitCode {
-    if let Some(provider @ ("claude" | "codex")) = provider {
+    if let Some(provider) =
+        provider.filter(|id| ai_usage_core::providers::Profile::parse(id).is_some())
+    {
         if let Ok(payload) = serde_json::from_reader::<_, serde_json::Value>(std::io::stdin()) {
             let _ = ai_usage_core::sessions::apply_hook_event(provider, &payload);
         }

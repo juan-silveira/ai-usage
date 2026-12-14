@@ -20,8 +20,8 @@ use std::time::{Duration, Instant};
 
 use ai_usage_core::codex_questions::CodexQuestions;
 use ai_usage_core::i18n::{self, t, tf};
-use ai_usage_core::providers::Codex;
-use ai_usage_core::{list_sessions, Poller, Provider, ProviderUsage, Session};
+use ai_usage_core::providers::Profile;
+use ai_usage_core::{list_sessions, Poller, ProviderUsage, Session};
 use serde::{Deserialize, Serialize};
 use tauri::image::Image;
 use tauri::menu::{Menu, MenuItem};
@@ -94,10 +94,9 @@ struct Settings {
     api_enabled: bool,
     #[serde(default = "default_api_port")]
     api_port: u16,
-    /// Providers the user disconnected in the app (their own sign-in, e.g.
-    /// `gh` for Copilot, is left alone); they aren't polled.
+    /// Additional local profiles. Missing in settings written before profiles were configurable.
     #[serde(default)]
-    disabled_providers: Vec<String>,
+    profiles: Option<Vec<String>>,
     /// Interface language: a code from `i18n::LOCALES`, or "auto".
     #[serde(default = "auto_language")]
     language: String,
@@ -190,7 +189,7 @@ impl Default for Settings {
             sound_volume: full_volume(),
             mute: Mute::Off,
             api_enabled: false,
-            disabled_providers: Vec::new(),
+            profiles: None,
             api_port: default_api_port(),
             theme: ThemeChoice::default(),
             autostart_configured: false,
@@ -209,10 +208,44 @@ impl Settings {
     }
 
     fn load(app: &AppHandle) -> Self {
-        Self::path(app)
+        let mut settings: Self = Self::path(app)
             .and_then(|p| std::fs::read(p).ok())
             .and_then(|b| serde_json::from_slice(&b).ok())
-            .unwrap_or_default()
+            .unwrap_or_default();
+        if settings.profiles.is_none() {
+            let mut profiles = Vec::new();
+            for id in ["codex-2", "codex-3"] {
+                let existing = Profile::parse(id)
+                    .and_then(|profile| profile.home())
+                    .is_some_and(|home| home.is_dir());
+                if existing
+                    || settings.providers.contains_key(id)
+                    || settings.widget.providers.iter().any(|p| p == id)
+                {
+                    profiles.push(id.to_owned());
+                    if !settings.widget.providers.iter().any(|p| p == id) {
+                        settings.widget.providers.push(id.to_owned());
+                    }
+                }
+            }
+            settings.profiles = Some(profiles);
+        }
+        let ids: Vec<_> = settings.profile_ids().map(str::to_owned).collect();
+        settings.providers.retain(|id, _| ids.contains(id));
+        settings.widget.providers.retain(|id| ids.contains(id));
+        settings
+    }
+
+    fn profile_ids(&self) -> impl Iterator<Item = &str> {
+        ["claude", "codex"]
+            .into_iter()
+            .chain(self.profiles.iter().flatten().map(String::as_str))
+    }
+
+    fn profiles(&self) -> impl Iterator<Item = Profile> {
+        let mut profiles: Vec<_> = self.profile_ids().filter_map(Profile::parse).collect();
+        profiles.sort_unstable_by_key(|profile| (profile.kind, profile.number));
+        profiles.into_iter()
     }
 
     fn save(&self, app: &AppHandle) -> std::io::Result<()> {
@@ -220,7 +253,9 @@ impl Settings {
         if let Some(dir) = path.parent() {
             std::fs::create_dir_all(dir)?;
         }
-        std::fs::write(path, serde_json::to_vec_pretty(self)?)
+        let temp = path.with_extension("json.tmp");
+        std::fs::write(&temp, serde_json::to_vec_pretty(self)?)?;
+        std::fs::rename(temp, path)
     }
 }
 
@@ -263,8 +298,13 @@ fn get_sessions(state: State<Snapshot>) -> Vec<Session> {
 #[tauri::command]
 fn dismiss_session(app: AppHandle, provider: String, session_id: String) -> Result<(), String> {
     let snapshot = app.state::<Snapshot>();
-    let session = snapshot.sessions.lock().unwrap().iter()
-        .find(|s| s.provider == provider && s.session_id == session_id).cloned();
+    let session = snapshot
+        .sessions
+        .lock()
+        .unwrap()
+        .iter()
+        .find(|s| s.provider == provider && s.session_id == session_id)
+        .cloned();
     if let Some(session) = session {
         snapshot.codex_questions.lock().unwrap().dismiss(&session);
     }
@@ -282,18 +322,7 @@ fn acknowledge_session(state: State<Snapshot>, key: String) {
 fn get_settings(state: State<Snapshot>) -> SettingsView {
     let mut settings = state.settings.lock().unwrap().clone();
     let mut default_names = BTreeMap::new();
-    let mut ids: Vec<String> = desktop_providers()
-        .iter()
-        .map(|p| p.id().to_string())
-        .collect();
-    ids.extend(
-        state
-            .usage
-            .lock()
-            .unwrap()
-            .iter()
-            .map(|p| p.provider.clone()),
-    );
+    let ids: Vec<_> = settings.profile_ids().map(str::to_owned).collect();
     for id in ids {
         settings
             .providers
@@ -308,60 +337,37 @@ fn get_settings(state: State<Snapshot>) -> SettingsView {
 }
 
 #[tauri::command]
-fn set_provider_bar(
-    app: AppHandle,
-    state: State<Snapshot>,
-    provider: String,
-    config: ProviderBar,
-) -> Result<(), String> {
-    let settings = {
-        let mut s = state.settings.lock().unwrap();
+fn set_provider_bar(app: AppHandle, provider: String, config: ProviderBar) -> Result<(), String> {
+    connect::registered_profile(&app, &provider)?;
+    change_settings(&app, |s| {
         s.providers.insert(provider, config);
-        s.clone()
-    };
+    })?;
     update_tray(&app);
-    settings.save(&app).map_err(|e| e.to_string())
+    Ok(())
 }
 
 #[tauri::command]
-fn set_bar_format(app: AppHandle, state: State<Snapshot>, format: BarFormat) -> Result<(), String> {
-    let settings = {
-        let mut s = state.settings.lock().unwrap();
-        s.bar_format = format;
-        s.clone()
-    };
+fn set_bar_format(app: AppHandle, format: BarFormat) -> Result<(), String> {
+    change_settings(&app, |s| s.bar_format = format)?;
     update_tray(&app);
-    settings.save(&app).map_err(|e| e.to_string())
+    Ok(())
 }
 
 #[tauri::command]
-fn set_sound_enabled(
-    app: AppHandle,
-    state: State<Snapshot>,
-    sound: Sound,
-    enabled: bool,
-) -> Result<(), String> {
-    let settings = {
-        let mut s = state.settings.lock().unwrap();
-        match sound {
-            Sound::NeedsInput => s.sound_needs_input = enabled,
-            Sound::Done => s.sound_done = enabled,
-            Sound::Threshold => s.sound_threshold = enabled,
-        }
-        s.clone()
-    };
-    settings.save(&app).map_err(|e| e.to_string())
+fn set_sound_enabled(app: AppHandle, sound: Sound, enabled: bool) -> Result<(), String> {
+    change_settings(&app, |s| match sound {
+        Sound::NeedsInput => s.sound_needs_input = enabled,
+        Sound::Done => s.sound_done = enabled,
+        Sound::Threshold => s.sound_threshold = enabled,
+    })
+    .map(|_| ())
 }
 
 #[tauri::command]
-fn set_bar_reset(app: AppHandle, state: State<Snapshot>, reset: BarReset) -> Result<(), String> {
-    let settings = {
-        let mut s = state.settings.lock().unwrap();
-        s.bar_reset = reset;
-        s.clone()
-    };
+fn set_bar_reset(app: AppHandle, reset: BarReset) -> Result<(), String> {
+    change_settings(&app, |s| s.bar_reset = reset)?;
     update_tray(&app);
-    settings.save(&app).map_err(|e| e.to_string())
+    Ok(())
 }
 
 #[derive(Debug, Clone, Copy, Deserialize)]
@@ -374,7 +380,6 @@ enum AlertWindow {
 #[tauri::command]
 fn set_alert_thresholds(
     app: AppHandle,
-    state: State<Snapshot>,
     window: AlertWindow,
     thresholds: Vec<u8>,
 ) -> Result<Vec<u8>, String> {
@@ -385,32 +390,28 @@ fn set_alert_thresholds(
     clean.sort_unstable();
     clean.dedup();
     clean.truncate(5);
-    let settings = {
-        let mut s = state.settings.lock().unwrap();
-        match window {
-            AlertWindow::Session => s.alert_session = clean.clone(),
-            AlertWindow::Weekly => s.alert_weekly = clean.clone(),
-        }
-        s.clone()
-    };
-    let _ = app.emit("settings-updated", &settings);
-    settings.save(&app).map_err(|e| e.to_string())?;
+    change_settings(&app, |s| match window {
+        AlertWindow::Session => s.alert_session = clean.clone(),
+        AlertWindow::Weekly => s.alert_weekly = clean.clone(),
+    })?;
     Ok(clean)
 }
 
 /// Applies a change to the settings, saves them and tells every window.
-fn change_settings(
+pub(crate) fn change_settings(
     app: &AppHandle,
     change: impl FnOnce(&mut Settings),
 ) -> Result<Settings, String> {
     let settings = {
         let snapshot = app.state::<Snapshot>();
-        let mut s = snapshot.settings.lock().unwrap();
-        change(&mut s);
-        s.clone()
+        let mut current = snapshot.settings.lock().unwrap();
+        let mut updated = current.clone();
+        change(&mut updated);
+        updated.save(app).map_err(|e| e.to_string())?;
+        *current = updated.clone();
+        updated
     };
     let _ = app.emit("settings-updated", &settings);
-    settings.save(app).map_err(|e| e.to_string())?;
     Ok(settings)
 }
 
@@ -447,6 +448,7 @@ fn set_widget_sessions(app: AppHandle, mode: widget::SessionsMode) -> Result<(),
 
 #[tauri::command]
 fn set_widget_provider(app: AppHandle, provider: String, show: bool) -> Result<(), String> {
+    connect::registered_profile(&app, &provider)?;
     change_settings(&app, |s| {
         let shown = &mut s.widget.providers;
         shown.retain(|p| *p != provider);
@@ -797,7 +799,16 @@ fn refresh_now(app: AppHandle) {
 
 fn poll_usage(app: &AppHandle) {
     let snapshot = app.state::<Snapshot>();
-    let mut usage = snapshot.poller.lock().unwrap().poll();
+    let mut poller = snapshot.poller.lock().unwrap();
+    let providers = snapshot
+        .settings
+        .lock()
+        .unwrap()
+        .profiles()
+        .map(Profile::into_provider)
+        .collect();
+    poller.set_providers(providers);
+    let mut usage = poller.poll();
     i18n::localize_usage(&mut usage);
     *snapshot.usage.lock().unwrap() = usage.clone();
 
@@ -831,14 +842,29 @@ fn poll_usage(app: &AppHandle) {
     api::broadcast(app, "usage", &usage);
 }
 
-fn desktop_providers() -> Vec<Box<dyn Provider>> {
-    let mut providers = ai_usage_core::all_providers();
-    let after_codex = providers.iter().position(|p| p.id() == "codex").unwrap() + 1;
-    providers.splice(
-        after_codex..after_codex,
-        [Codex::Second, Codex::Third].map(|account| Box::new(account) as Box<dyn Provider>),
-    );
-    providers
+#[tauri::command]
+fn add_profile(app: AppHandle, provider: String) -> Result<(), String> {
+    let kind = Profile::parse(&provider)
+        .filter(|profile| profile.number == 1)
+        .ok_or_else(|| tf("err.unknown_provider", &[("id", &provider)]))?
+        .kind;
+    change_settings(&app, |settings| {
+        let number = settings
+            .profiles()
+            .filter(|profile| profile.kind == kind)
+            .map(|profile| profile.number)
+            .max()
+            .unwrap_or(1)
+            + 1;
+        let id = Profile { kind, number }.id();
+        settings
+            .profiles
+            .get_or_insert_with(Vec::new)
+            .push(id.clone());
+        settings.widget.providers.push(id);
+    })?;
+    refresh_now(app);
+    Ok(())
 }
 
 fn poll_sessions(app: &AppHandle) {
@@ -857,15 +883,20 @@ fn poll_sessions(app: &AppHandle) {
         mute_changed(app);
     }
 
+    let settings = snapshot.settings.lock().unwrap().clone();
     let mut sessions = list_sessions();
-    snapshot.codex_questions.lock().unwrap().update(&mut sessions);
+    sessions.retain(|session| settings.profile_ids().any(|id| id == session.provider));
+    snapshot
+        .codex_questions
+        .lock()
+        .unwrap()
+        .update(&mut sessions, settings.profiles());
     i18n::localize_sessions(&mut sessions);
     let alerts = snapshot
         .alerts
         .lock()
         .unwrap()
         .update(&sessions, Instant::now());
-    let settings = snapshot.settings.lock().unwrap().clone();
     // One sound per scan even if several sessions changed at once;
     // needing the user wins over a finished turn.
     let sound =
@@ -1055,7 +1086,7 @@ fn main() {
     // any GUI setup; it must be fast, silent and always succeed.
     let args: Vec<String> = std::env::args().collect();
     if args.get(1).map(String::as_str) == Some("hook") {
-        if let Some(provider @ ("claude" | "codex")) = args.get(2).map(String::as_str) {
+        if let Some(provider) = args.get(2).filter(|id| Profile::parse(id).is_some()) {
             if let Ok(payload) = serde_json::from_reader::<_, serde_json::Value>(std::io::stdin()) {
                 let _ = ai_usage_core::sessions::apply_hook_event(provider, &payload);
             }
@@ -1076,6 +1107,7 @@ fn main() {
         .manage(api::Api::default())
         .invoke_handler(tauri::generate_handler![
             get_usage,
+            add_profile,
             get_sessions,
             acknowledge_session,
             dismiss_session,
@@ -1106,8 +1138,6 @@ fn main() {
             connect::send_login_code,
             connect::cancel_login,
             connect::logout,
-            connect::set_openrouter_key,
-            connect::set_provider_enabled,
             connect::set_hooks,
             open_update,
             install_update,
@@ -1117,7 +1147,7 @@ fn main() {
             set_sound_volume,
             set_mute,
             set_api,
-            refresh_now
+            refresh_now,
         ])
         .setup(|app| {
             migrate::legacy_name(app.handle());
@@ -1128,16 +1158,13 @@ fn main() {
 
             let settings = Settings::load(app.handle());
             i18n::set_locale(&settings.language);
-            let mut poller = Poller::with_shared_cache(desktop_providers());
-            poller.set_disabled(settings.disabled_providers.clone());
-            *app.state::<Snapshot>().poller.lock().unwrap() = poller;
             if settings.api_enabled {
                 if let Err(e) = api::configure(app.handle(), true, settings.api_port) {
                     eprintln!("ai-usage: local API not started: {e}");
                 }
             }
+            migrate::repoint_hooks(settings.profile_ids().map(str::to_owned));
             *app.state::<Snapshot>().settings.lock().unwrap() = settings;
-            migrate::repoint_hooks();
 
             #[cfg(target_os = "linux")]
             let native_tray = xapp_tray::try_init(

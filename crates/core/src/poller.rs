@@ -40,9 +40,6 @@ pub struct Poller {
     providers: Vec<Box<dyn Provider>>,
     state: HashMap<String, ProviderState>,
     cache: Option<PathBuf>,
-    /// Providers turned off by the user: reported as not connected, never
-    /// fetched.
-    disabled: Vec<String>,
 }
 
 impl Default for Poller {
@@ -66,7 +63,6 @@ impl Poller {
             providers,
             state: HashMap::new(),
             cache: None,
-            disabled: Vec::new(),
         }
     }
 
@@ -77,9 +73,6 @@ impl Poller {
         let results = providers
             .iter()
             .map(|p| {
-                if self.disabled.iter().any(|d| d == p.id()) {
-                    return off(p.as_ref());
-                }
                 let state = self.state.entry(p.id().to_string()).or_default();
                 let revision = p.cache_revision();
                 if state.revision != revision {
@@ -104,9 +97,8 @@ impl Poller {
         results
     }
 
-    /// Providers to skip (the user disconnected them in the app).
-    pub fn set_disabled(&mut self, providers: Vec<String>) {
-        self.disabled = providers;
+    pub fn set_providers(&mut self, providers: Vec<Box<dyn Provider>>) {
+        self.providers = providers;
     }
 
     /// Drops what is known about a provider (after signing out), so the next
@@ -162,18 +154,6 @@ impl Poller {
                 let _ = std::fs::rename(tmp, path);
             }
         }
-    }
-}
-
-/// A disabled provider: shown as not connected, without a request.
-fn off(p: &dyn Provider) -> ProviderUsage {
-    ProviderUsage {
-        provider: p.id().to_string(),
-        display_name: p.display_name().to_string(),
-        plan: None,
-        fetched_at: Utc::now(),
-        status: ProviderStatus::NoCredentials,
-        stale: None,
     }
 }
 

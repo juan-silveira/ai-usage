@@ -18,6 +18,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
+use ai_usage_core::providers::{Profile, ProviderKind};
 use ai_usage_core::{sessions::PendingQuestion, Session};
 use serde::Serialize;
 use tauri::{AppHandle, Manager};
@@ -26,6 +27,7 @@ pub const DEFAULT_PORT: u16 = 47821;
 
 #[derive(Serialize)]
 pub struct CodexQuestionEvent<'a> {
+    provider: &'a str,
     session_id: &'a str,
     project: &'a str,
     #[serde(flatten)]
@@ -38,11 +40,11 @@ pub fn new_codex_questions<'a>(
 ) -> impl Iterator<Item = CodexQuestionEvent<'a>> {
     current
         .iter()
-        .filter(|s| s.provider == "codex")
+        .filter(|s| Profile::parse(&s.provider).is_some_and(|p| p.kind == ProviderKind::Codex))
         .flat_map(move |session| {
             let old = previous
                 .iter()
-                .find(|s| s.provider == "codex" && s.session_id == session.session_id);
+                .find(|s| s.provider == session.provider && s.session_id == session.session_id);
             session
                 .pending_questions
                 .iter()
@@ -54,6 +56,7 @@ pub fn new_codex_questions<'a>(
                     })
                 })
                 .map(|question| CodexQuestionEvent {
+                    provider: &session.provider,
                     session_id: &session.session_id,
                     project: &session.project,
                     question,
@@ -238,7 +241,7 @@ mod tests {
     #[test]
     fn a_question_emits_once_even_if_the_session_was_already_waiting() {
         let mut session: Session = serde_json::from_value(json!({
-            "provider": "codex",
+            "provider": "codex-4",
             "session_id": "test-session",
             "cwd": "/test/project",
             "project": "project",
@@ -259,6 +262,7 @@ mod tests {
         assert_eq!(
             events,
             vec![json!({
+                "provider": "codex-4",
                 "session_id": "test-session",
                 "project": "project",
                 "request_id": "call-1",

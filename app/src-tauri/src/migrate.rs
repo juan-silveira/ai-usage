@@ -59,16 +59,16 @@ pub fn legacy_name(app: &AppHandle) {
 /// Hooks run `<app> hook <provider>`. If they point at another executable
 /// (the old name, a moved or updated install, or the separate CLI), point
 /// them at this one so live sessions keep working.
-pub fn repoint_hooks() {
+pub fn repoint_hooks(providers: impl Iterator<Item = String>) {
     let Ok(exe) = std::env::current_exe() else {
         return;
     };
     let exe = exe.canonicalize().unwrap_or(exe);
-    for target in hook_install::targets() {
+    for target in providers.filter_map(|id| hook_install::target(&id)) {
         let Some(current) = hook_install::installed_command(&target) else {
             continue;
         };
-        if current != hook_install::hook_command(&exe, target.provider) {
+        if current != hook_install::hook_command(&exe, &target.provider) {
             let _ = hook_install::install(&target, &exe);
         }
     }

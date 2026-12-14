@@ -8,7 +8,7 @@ use base64::Engine;
 use chrono::{DateTime, Utc};
 use serde_json::Value;
 
-use super::{http_agent, status_from_http_error, Provider};
+use super::{http_agent, status_from_http_error, Profile, Provider};
 use crate::model::{ProviderStatus, UsageWindow};
 
 const USAGE_URL: &str = "https://chatgpt.com/backend-api/wham/usage";
@@ -17,29 +17,23 @@ const USAGE_URL: &str = "https://chatgpt.com/backend-api/wham/usage";
 /// by length rather than by slot.
 const WEEKLY_THRESHOLD_SECS: i64 = 86_400;
 
-#[derive(Clone, Copy)]
-pub enum Codex {
-    Primary,
-    Second,
-    Third,
+pub struct Codex {
+    profile: Profile,
+    id: String,
+    name: String,
 }
 
 impl Codex {
-    pub const ACCOUNTS: [Self; 3] = [Self::Primary, Self::Second, Self::Third];
-
-    pub fn home(self) -> Option<PathBuf> {
-        match self {
-            Self::Primary => std::env::var_os("CODEX_HOME")
-                .map(PathBuf::from)
-                .or_else(|| dirs::home_dir().map(|h| h.join(".codex"))),
-            _ => crate::sessions::state_dir().and_then(|d| {
-                d.parent().map(|p| p.join("codex-accounts").join(self.id()))
-            }),
+    pub(super) fn new(profile: Profile) -> Self {
+        Self {
+            id: profile.id(),
+            name: profile.display_name(),
+            profile,
         }
     }
 
-    fn auth_path(self) -> Option<PathBuf> {
-        self.home().map(|h| h.join("auth.json"))
+    fn auth_path(&self) -> Option<PathBuf> {
+        self.profile.home().map(|home| home.join("auth.json"))
     }
 }
 
@@ -49,20 +43,12 @@ struct Credentials {
 }
 
 impl Provider for Codex {
-    fn id(&self) -> &'static str {
-        match self {
-            Self::Primary => "codex",
-            Self::Second => "codex-2",
-            Self::Third => "codex-3",
-        }
+    fn id(&self) -> &str {
+        &self.id
     }
 
-    fn display_name(&self) -> &'static str {
-        match self {
-            Self::Primary => "Codex 1",
-            Self::Second => "Codex 2",
-            Self::Third => "Codex 3",
-        }
+    fn display_name(&self) -> &str {
+        &self.name
     }
 
     fn cache_revision(&self) -> Option<String> {

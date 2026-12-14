@@ -3,6 +3,7 @@
 
 use std::collections::BTreeMap;
 
+use ai_usage_core::providers::{Profile, ProviderKind};
 use ai_usage_core::{i18n, ProviderStatus, ProviderUsage, Session, SessionState, UsageWindow};
 use chrono::{DateTime, Datelike, Local, Utc};
 use serde::{Deserialize, Serialize};
@@ -66,41 +67,38 @@ impl Default for ProviderBar {
     }
 }
 
-/// Providers shown by default in the tray and widget; later ones are opt-in,
-/// so an update doesn't suddenly add items to someone's panel.
+/// Primary profiles shown by default in the floating widget.
 pub const SHOWN_BY_DEFAULT: [&str; 2] = ["claude", "codex"];
 
 impl ProviderBar {
     pub fn default_for(provider: &str) -> Self {
         Self {
             show: SHOWN_BY_DEFAULT.contains(&provider),
-            show_name: matches!(provider, "codex-2" | "codex-3"),
+            show_name: Profile::parse(provider).is_some_and(|profile| profile.number > 1),
             ..Self::default()
         }
     }
 }
 
 pub fn default_name(provider: &str) -> String {
-    match provider {
-        "claude" => "CL".into(),
-        "codex" => "CX".into(),
-        "codex-2" => "CX2".into(),
-        "codex-3" => "CX3".into(),
-        "copilot" => "GH".into(),
-        "cursor" => "CU".into(),
-        "openrouter" => "OR".into(),
-        other => other.chars().take(2).collect::<String>().to_uppercase(),
+    let Some(profile) = Profile::parse(provider) else {
+        return provider.into();
+    };
+    let prefix = match profile.kind {
+        ProviderKind::Claude => "CL",
+        ProviderKind::Codex => "CX",
+    };
+    if profile.number == 1 {
+        prefix.into()
+    } else {
+        format!("{prefix}{}", profile.number)
     }
 }
 
 pub fn provider_icon(provider: &str) -> Option<&'static [u8]> {
-    match provider {
-        "claude" => Some(include_bytes!("../icons/providers/claude.png")),
-        "codex" | "codex-2" | "codex-3" => Some(include_bytes!("../icons/providers/codex.png")),
-        "copilot" => Some(include_bytes!("../icons/providers/copilot.png")),
-        "cursor" => Some(include_bytes!("../icons/providers/cursor.png")),
-        "openrouter" => Some(include_bytes!("../icons/providers/openrouter.png")),
-        _ => None,
+    match Profile::parse(provider)?.kind {
+        ProviderKind::Claude => Some(include_bytes!("../icons/providers/claude.png")),
+        ProviderKind::Codex => Some(include_bytes!("../icons/providers/codex.png")),
     }
 }
 
@@ -301,6 +299,7 @@ mod tests {
             session_id: "s".into(),
             cwd: "/p".into(),
             project: "p".into(),
+            title: None,
             state: SessionState::NeedsInput,
             detail: None,
             detail_kind: None,

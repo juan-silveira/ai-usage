@@ -30,6 +30,10 @@
     <div id="view-settings" hidden>
     <div class="group">
     <h2 class="section" data-i18n="section.connections"></h2>
+    <div class="actions" id="add-profiles">
+      <button class="text" data-add-profile="claude" data-i18n="conn.add_claude"></button>
+      <button class="text" data-add-profile="codex" data-i18n="conn.add_codex"></button>
+    </div>
     <section class="card prefs" id="connections"><p class="muted" data-i18n="app.loading"></p></section>
     </div>
     <div class="group">
@@ -197,6 +201,7 @@
     </section>
     </div>
     </div>
+    <script src="profiles.js"></script>
     <script src="i18n.js" data-main="main.js"></script>
   </body>
 </html>

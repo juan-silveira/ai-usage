@@ -41,7 +41,7 @@ pub struct WidgetSettings {
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum SessionsMode {
-    /// Counts: "⚠ 1 waiting for you · ● 2 working".
+    /// Counts of sessions waiting, working, and done.
     #[default]
     Summary,
     /// One line per session with project, state and time.

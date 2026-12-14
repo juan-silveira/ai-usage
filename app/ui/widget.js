@@ -2,7 +2,6 @@ const { invoke } = window.__TAURI__.core;
 const { listen } = window.__TAURI__.event;
 const { getCurrentWindow } = window.__TAURI__.window;
 
-const ICON = { claude: "icons/claude.png", codex: "icons/codex.png", copilot: "icons/copilot.png", cursor: "icons/cursor.png", openrouter: "icons/openrouter.png" };
 let usage = [];
 let sessions = [];
 let levels = { session: [80, 95], weekly: [80, 95] };
@@ -30,7 +29,6 @@ function left(iso) {
 
 function shortLabel(w) {
   if (w.key === "session") return t("short.session");
-  if (w.key === "credits" || w.key === "key_limit") return "$";
   // Scoped windows ("Weekly · Opus", "Monthly · Chat"): the scope, short.
   if (w.key !== "weekly") return w.label.split("·").pop().trim().slice(0, 4);
   if (w.days == null || w.days === 7) return t("short.weekly");
@@ -50,18 +48,23 @@ function line(w) {
 
 function render() {
   const ok = shown(usage).filter((p) => p.status === "ok" && p.windows.length);
+  const counts = new Map();
+  for (const p of ok) {
+    const group = providerGroup(p.provider);
+    counts.set(group, (counts.get(group) ?? 0) + 1);
+  }
   document.getElementById("rows").innerHTML = ok.length
     ? ok
         .map((p) => {
           // Session and weekly only: per-model weekly caps would crowd it.
-          // Providers with neither (Copilot's monthly quotas) show their first two.
           const main = p.windows.filter((w) => w.key === "session" || w.key === "weekly");
           const windows = main.length ? main : p.windows.slice(0, 2);
-          const account = { "codex-2": "C2", "codex-3": "C3" }[p.provider];
-          const icon = ICON[p.provider]
-            ? `<img src="${ICON[p.provider]}" alt="${escapeHtml(p.display_name)}" />`
-            : `<span title="${escapeHtml(p.display_name)}">${escapeHtml(account ?? p.display_name.slice(0, 2))}</span>`;
-          return `<div class="row">${icon}<div>${windows.map(line).join("")}</div></div>`;
+          const icon = providerIcon(p.provider);
+          const group = providerGroup(p.provider);
+          const number = p.provider !== group || counts.get(group) > 1 ? profileNumber(p.provider) : "";
+          return `<div class="row"><span class="identity" title="${escapeHtml(p.display_name)}">
+            <img src="${icon}" alt="${escapeHtml(p.display_name)}" />${number ? `<span aria-hidden="true">${escapeHtml(number)}</span>` : ""}
+          </span><div>${windows.map(line).join("")}</div></div>`;
         })
         .join("")
     : `<div class="empty">${escapeHtml(t("widget.no_data"))}</div>`;
@@ -75,9 +78,11 @@ function sessionSummary() {
   const list = shown(sessions);
   const waiting = list.filter((s) => s.state === "needs_input").length;
   const working = list.filter((s) => s.state === "working").length;
+  const done = list.filter((s) => s.state === "done").length;
   const parts = [];
   if (waiting) parts.push(`<span class="waiting">⚠ ${escapeHtml(t("tabs.waiting", { n: waiting }))}</span>`);
   if (working) parts.push(`<span>● ${escapeHtml(t("widget.working", { n: working }))}</span>`);
+  if (done) parts.push(`<span>✓ ${escapeHtml(t("widget.done", { n: done }))}</span>`);
   return parts.join("");
 }
 
@@ -98,10 +103,14 @@ function sessionList() {
     const mark = MARK[s.state] ?? "·";
     const label = escapeHtml(t(`session.state.${s.state}`));
     const since = s.state === "working" && s.turn_started_at ? s.turn_started_at : s.updated_at;
-    const icon = ICON[s.provider] ? `<img src="${ICON[s.provider]}" alt="" />` : "";
+    const icon = `<img src="${providerIcon(s.provider)}" alt="${escapeHtml(profileName(s.provider))}" />`;
+    const name = escapeHtml(s.project || s.title || "");
+    const title = s.project && s.title && s.project !== s.title
+      ? `<span class="session-title"> · ${escapeHtml(s.title)}</span>`
+      : "";
     return `<div class="session ${s.state}">
       <span class="mark">${mark}</span>${icon}
-      <span class="proj">${escapeHtml(s.project)}</span>
+      <span class="proj">${name}${title}</span>
       <span class="st">${label}</span>
       <span class="when">${ago(since)}</span>
     </div>`;

@@ -121,6 +121,9 @@ input[type="checkbox"] { accent-color: var(--ok); }
 button.text { width: auto; height: 24px; padding: 0 10px; font-size: 12px; background: var(--bg); }
 button.text:disabled { opacity: .4; cursor: default; }
 button.text.active { background: var(--ok); color: #fff; }
+.btn { height: 28px; padding: 0 14px; font-size: 12px; background: var(--ok); color: #fff; border: none; border-radius: 6px; cursor: pointer; }
+.btn:hover { filter: brightness(1.1); }
+.qr { display: block; margin-top: 6px; border-radius: 6px; border: 1px solid var(--track); }
 input[type="range"] { width: 55%; accent-color: var(--ok); }
 .prefs p.muted { margin: 0; }
 .tab.gear { flex: 0 0 36px; font-size: 15px; padding: 0; }
@@ -143,7 +146,7 @@ input[type="range"] { width: 55%; accent-color: var(--ok); }
 .conn .login { display: grid; gap: 6px; font-size: 12px; background: var(--bg); border-radius: 8px; padding: 8px; }
 .conn .login .line { color: var(--muted); font-size: 11px; overflow-wrap: anywhere; }
 .conn .row { display: flex; gap: 6px; align-items: center; }
-.conn input[type="text"], .conn input[type="password"] {
+.conn input[type="text"], .conn input[type="password"], .conn input[type="email"] {
   flex: 1; min-width: 0; font: inherit; font-size: 12px; padding: 3px 6px; color: var(--text);
   background: var(--card); border: 1px solid var(--track); border-radius: 6px;
 }
@@ -178,17 +181,6 @@ input.port {
   grid-template-columns: repeat(auto-fill, minmax(min(100%, 280px), 1fr));
 }
 .grid > p.muted { grid-column: 1 / -1; }
-.codex-accounts {
-  grid-column: 1 / -1;
-  display: grid;
-  grid-template-columns: repeat(3, minmax(0, 1fr));
-  gap: 10px;
-  overflow-wrap: anywhere;
-}
-.codex-accounts .card h2, .codex-accounts .window .row { flex-wrap: wrap; column-gap: 4px; }
-@media (max-width: 480px) {
-  .codex-accounts { grid-template-columns: 1fr; gap: 0; }
-}
 #view-settings { columns: 340px; column-gap: 14px; }
 #view-settings .group { break-inside: avoid; display: flow-root; }
 #view-settings .group > h2.section:first-child { margin-top: 12px; }
@@ -199,11 +191,6 @@ input.port {
 .pref > :last-child { margin-left: auto; }
 @media (min-width: 640px) {
   body { padding: 14px 18px; }
-}
-/* Many providers in a narrow window: logos only in the tabs. */
-@media (max-width: 520px) {
-  #tabs.many .tab img + .name { display: none; }
-  #tabs.many .tab { padding: 0 5px; gap: 3px; }
 }
 .conn .login .row { justify-content: flex-start; }
 #tabs { scrollbar-width: none; }
@@ -216,3 +203,5 @@ input.port {
 }
 .session:hover .dismiss, .session .dismiss:focus-visible { opacity: 1; }
 .session .dismiss:hover { color: var(--text); background: var(--bg); }
+
+#add-profiles { display: flex; flex-wrap: wrap; gap: 8px; margin-bottom: 8px; }

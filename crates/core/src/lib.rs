@@ -1,4 +1,4 @@
-//! Fetches subscription usage limits for AI coding tools (Claude Code, Codex, …)
+//! Fetches subscription usage limits for AI coding tools (Claude Code, Codex)
 //! by reusing the credentials their CLIs already store on disk, and tracks
 //! live agent sessions through the agents' hooks.
 //!
@@ -6,6 +6,7 @@
 //! refresh tokens, so refreshing here could log the user out of the CLI.
 
 pub mod cli_locate;
+mod codex_desktop;
 pub mod codex_questions;
 pub mod hook_install;
 pub mod i18n;

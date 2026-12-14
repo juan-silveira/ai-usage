@@ -53,6 +53,8 @@ pub struct Session {
     pub cwd: String,
     /// Last path component of `cwd`, for display.
     pub project: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub title: Option<String>,
     pub state: SessionState,
     /// Tool being run, permission being asked, or notification text.
     pub detail: Option<String>,
@@ -76,6 +78,7 @@ impl Session {
             provider: provider.to_owned(),
             session_id: session_id.to_owned(),
             project: project_name(cwd),
+            title: None,
             cwd: cwd.to_owned(),
             state: SessionState::Idle,
             detail: None,
@@ -118,7 +121,8 @@ fn session_path(dir: &Path, provider: &str, session_id: &str) -> PathBuf {
             }
         })
         .collect();
-    dir.join(format!("{provider}-{safe}.json"))
+    let separator = if provider.contains('-') { "." } else { "-" };
+    dir.join(format!("{provider}{separator}{safe}.json"))
 }
 
 // Hooks can run concurrently in separate processes. Keep the whole read/modify/
@@ -193,7 +197,8 @@ fn apply_hook_event_in(
             session.turn_started_at = Some(now);
         }
         "PreToolUse"
-            if provider == "codex" && str_field("tool_name") == Some("request_user_input") =>
+            if (provider == "codex" || provider.starts_with("codex-"))
+                && str_field("tool_name") == Some("request_user_input") =>
         {
             let Some(request_id) = str_field("tool_use_id").filter(|id| !id.is_empty()) else {
                 return Ok(());
@@ -215,7 +220,8 @@ fn apply_hook_event_in(
             session.turn_started_at.get_or_insert(now);
         }
         "PostToolUse" | "PostToolUseFailure"
-            if provider == "codex" && str_field("tool_name") == Some("request_user_input") =>
+            if (provider == "codex" || provider.starts_with("codex-"))
+                && str_field("tool_name") == Some("request_user_input") =>
         {
             let Some(id) = str_field("tool_use_id") else {
                 return Ok(());

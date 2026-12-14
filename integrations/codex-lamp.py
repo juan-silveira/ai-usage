@@ -39,9 +39,9 @@ def read_events(stream):
 
 def pending_sessions(sessions):
     return {
-        (session["session_id"], question["request_id"])
+        (session["provider"], session["session_id"], question["request_id"])
         for session in sessions
-        if session["provider"] == "codex"
+        if session["provider"].split("-", 1)[0] == "codex"
         for question in session.get("pending_questions", [])
     }
 
@@ -97,7 +97,7 @@ def main():
                             print(message, flush=True)
                         delivered.intersection_update(pending)
                     else:
-                        pending = {(data["session_id"], data["request_id"])}
+                        pending = {(data.get("provider", "codex"), data["session_id"], data["request_id"])}
                     for question in pending - delivered:
                         turn_on(webhook)
                         delivered.add(question)

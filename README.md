@@ -2,14 +2,13 @@
 
 [![CI](https://github.com/juan-silveira/ai-usage/actions/workflows/ci.yml/badge.svg)](https://github.com/juan-silveira/ai-usage/actions/workflows/ci.yml)
 
-A system-tray monitor for AI coding subscriptions — Claude Code, OpenAI Codex,
-GitHub Copilot, Cursor and OpenRouter — on **Linux, Windows and macOS**. It shows:
+A system-tray monitor for Claude Code and OpenAI Codex on **Linux, Windows and macOS**. It shows:
 
 - **Usage limits**: the same numbers as Claude Code's `/usage` — the 5-hour
   window, the weekly (or, on Codex Free, monthly) limit, per-model limits, and
   when each one resets.
-- **Live sessions** (through the agents' hooks): every open Claude Code / Codex
-  session, whether it is working, done or **waiting for you** — with a desktop
+- **Live sessions** from agent hooks and the native ChatGPT app on Linux and macOS. See whether
+  each Claude Code or Codex session is working, done or **waiting for you** — with a desktop
   notification right away and a reminder every 2 minutes until you answer.
 
 ![System tray](docs/screenshots/tray.png)
@@ -17,14 +16,12 @@ GitHub Copilot, Cursor and OpenRouter — on **Linux, Windows and macOS**. It sh
 <table>
   <tr>
     <td align="center"><img src="docs/screenshots/main.png" width="300" alt="Main window: sessions and limits" /><br /><sub>Sessions and limits</sub></td>
-    <td align="center"><img src="docs/screenshots/settings-1.png" width="300" alt="Preferences: connections, general, limit checks, system tray" /><br /><sub>Connections and system tray</sub></td>
-    <td align="center"><img src="docs/screenshots/settings-2.png" width="300" alt="Preferences: alerts, widget, updates" /><br /><sub>Alerts, widget and updates</sub></td>
+    <td align="center"><img src="docs/screenshots/settings-1.png" width="300" alt="Preferences: Claude and Codex connections" /><br /><sub>Connections</sub></td>
   </tr>
 </table>
 
 <p align="center"><img src="docs/screenshots/widget.png" alt="Floating widget" /><br /><sub>Floating widget (click-through, always on top)</sub></p>
 
-<p align="center"><img src="docs/screenshots/wide.png" alt="Wide window: sessions and limits in a grid" /><br /><sub>The window adapts to its width: wider, limits, sessions and preferences flow into columns</sub></p>
 
 It needs no password or account of its own: it reuses the credentials the
 CLIs already store on your machine, **read-only** (it never refreshes or
@@ -109,17 +106,15 @@ sign-in expired, not connected) with:
 - **Disconnect**: runs `claude auth logout` / `codex logout` after a
   confirmation — this also signs the CLI out in the terminal, since the app
   uses the CLI's credentials.
-- **GitHub Copilot** and **Cursor** need nothing here: they use the sign-in of
-  `gh` (or the Copilot editor plugin) and of the Cursor app.
-- **OpenRouter** has no CLI sign-in to reuse: paste an API key (stored in
-  `~/.config/ai-usage/openrouter.key`, readable only by you) or set
-  `OPENROUTER_API_KEY`.
-
-Providers you don't use stay out of the way: they only appear under
-Connections. Claude and Codex show in the tray and widget by default; the
-others are opt-in there.
+- **Add Claude / Add Codex** creates an additional profile. Each profile has
+  its own sign-in, usage and live-session settings. Use **Copy** next to
+  **Terminal command** to launch that profile outside the app.
+- Connected profiles appear in the floating widget by default with their
+  provider logo. You can choose which profiles to display under **Widget**.
 - **Live sessions**: installs or removes the hooks. They call the app's own
   executable (`ai-usage-app hook claude`), so the `ai-usage` CLI isn't needed.
+  On Linux and macOS, open local Codex chats in the ChatGPT app appear automatically under
+  their matching Codex profile. Hooks also report blocking questions and permission requests.
 
 ### Alerts
 
@@ -165,8 +160,8 @@ client never needs to poll. Requests whose `Host` isn't a loopback name are
 refused, so web pages can't reach it through DNS rebinding.
 
 When a Codex question with choices becomes pending, the stream sends
-`event: codex_question` with `session_id`, `project`, `request_id` and
-`requested_at`. Use `(session_id, request_id)` to deduplicate actions. The
+`event: codex_question` with `provider`, `session_id`, `project`, `request_id` and
+`requested_at`. Use `(provider, session_id, request_id)` to deduplicate actions. The
 `sessions` snapshot also includes `pending_questions` while a request is
 open, so a reconnect can recover the current state. The question text,
 options and answers stay out of the API.
@@ -240,19 +235,25 @@ AppImage. `.deb`/`.rpm` installs open the download page instead.
 |---|---|---|
 | Claude | `~/.claude/.credentials.json` (or `$CLAUDE_CONFIG_DIR`); on macOS, Keychain `Claude Code-credentials` | `GET api.anthropic.com/api/oauth/usage` |
 | Codex | `~/.codex/auth.json` (or `$CODEX_HOME`) | `GET chatgpt.com/backend-api/wham/usage` |
-| GitHub Copilot | `$GH_TOKEN`, the Copilot plugins' `~/.config/github-copilot/apps.json`, or `gh auth token` | `GET api.github.com/copilot_internal/user` |
-| Cursor | the Cursor app's `User/globalStorage/state.vscdb` (SQLite, read-only) | `GET cursor.com/api/usage-summary` |
-| OpenRouter | `$OPENROUTER_API_KEY` or the key saved in the app | `GET openrouter.ai/api/v1/key`, `/api/v1/credits` |
 
-Apart from OpenRouter's, the endpoints are internal/undocumented and may change. Usage windows are
-classified by their length, so plans with different windows (Codex Free has a
-single 30-day window; Plus/Pro have 5-hour and weekly ones) are labelled
-correctly. To add a provider, implement the `Provider` trait in
-`crates/core/src/providers/` and register it in `all_providers()`.
+The endpoints are internal and may change. Usage windows are classified by
+their length. Codex Free has a 30-day window, and Plus and Pro have 5-hour
+and weekly windows. Additional desktop profiles use separate directories
+under the app's local state directory. The standalone CLI checks the primary
+Claude and Codex profiles.
 
 ## Sessions
 
-`ai-usage hook <claude|codex>` is registered as a hook of the agents. On each
+The widget summary counts sessions that are working, need attention, or have
+finished a turn. The list shows the project first, followed by the chat title
+for native ChatGPT chats when available.
+
+On Linux and macOS, AI Usage reads the local rollouts held open by the ChatGPT app server,
+including chats resumed from the editor or terminal. Turn events and accepted
+async questions are read locally. For blocking questions and permission requests,
+enable Codex hooks under **Preferences → Connections**.
+
+`ai-usage hook <profile>` is registered as a hook of the agents. On each
 event (prompt sent, tool used, permission request, turn finished, session
 ended) it writes a small JSON file per session to
 `~/.local/state/ai-usage/sessions/` (Linux),
@@ -354,9 +355,7 @@ git tag v0.2.0 && git push origin v0.2.0
 - [x] Interface in 15 languages
 - [x] Focus mode (mute alerts), choice of tones and volume
 - [x] Local API (HTTP + Server-Sent Events) for external widgets and displays
-- [x] GitHub Copilot, Cursor and OpenRouter
 - [x] In-place updates (tauri-plugin-updater, signed in CI)
-- [ ] Gemini CLI (no quota endpoint known yet)
 - [ ] Clicking the notification focuses the session's terminal
 - [ ] Code signing (macOS notarization, Windows Authenticode)
 

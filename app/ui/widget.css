@@ -59,8 +59,12 @@ body.moving #widget {
   border: 1px dashed rgb(255 255 255 / 0.7);
   cursor: move;
 }
-.row { display: grid; grid-template-columns: 16px 1fr; gap: 3px 8px; align-items: center; }
-.row img { width: 16px; height: 16px; grid-row: span 2; filter: drop-shadow(0 1px 1px rgb(0 0 0 / 0.6)); }
+.row { display: grid; grid-template-columns: max-content 1fr; gap: 3px 8px; align-items: center; }
+.identity { min-width: 16px; display: flex; gap: 3px; align-items: center; color: var(--muted); font-size: 10px; }
+.row img { width: 16px; height: 16px; filter: drop-shadow(0 1px 1px rgb(0 0 0 / 0.6)); }
+#rows { display: grid; grid-template-columns: max-content 1fr; }
+#rows > .row { grid-template-columns: subgrid; grid-column: 1 / -1; }
+.empty { grid-column: 1 / -1; }
 .line { display: flex; align-items: center; gap: 6px; white-space: nowrap; }
 .line .k { width: 22px; color: var(--muted); font-size: 11px; }
 .bar { flex: 1; min-width: 60px; height: 5px; border-radius: 3px; background: var(--track); overflow: hidden; }
@@ -79,7 +83,8 @@ body.moving #move-hint { display: block; }
 /* max-content columns let the widget grow to fit names (it shrink-wraps). */
 .session { display: grid; grid-template-columns: 12px 14px max-content 1fr max-content; gap: 6px; align-items: center; font-size: 11px; }
 .session img { width: 12px; height: 12px; }
-.session .proj { color: var(--text); font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; max-width: 170px; }
+.session .proj { color: var(--text); font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; max-width: 230px; }
+.session .session-title { font-weight: 400; }
 .session .st { color: var(--muted); white-space: nowrap; text-align: right; padding-left: 6px; }
 .session .when { color: var(--muted); text-align: right; font-variant-numeric: tabular-nums; }
 .session.needs_input .mark, .session.needs_input .st { color: var(--danger); font-weight: 700; }

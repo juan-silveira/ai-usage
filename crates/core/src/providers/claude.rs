@@ -6,13 +6,39 @@ use std::path::PathBuf;
 use chrono::{DateTime, Utc};
 use serde_json::Value;
 
-use super::{http_agent, status_from_http_error, Provider};
+use super::{http_agent, status_from_http_error, Profile, Provider};
 use crate::model::{ProviderStatus, UsageWindow};
 
 const USAGE_URL: &str = "https://api.anthropic.com/api/oauth/usage";
 const OAUTH_BETA: &str = "oauth-2025-04-20";
 
-pub struct Claude;
+pub struct Claude {
+    profile: Profile,
+    id: String,
+    name: String,
+}
+
+impl Claude {
+    pub(super) fn new(profile: Profile) -> Self {
+        Self {
+            id: profile.id(),
+            name: profile.display_name(),
+            profile,
+        }
+    }
+
+    fn auth_path(&self) -> Option<PathBuf> {
+        let home = if self.profile.number == 1 {
+            std::env::var_os("CLAUDE_SECURESTORAGE_CONFIG_DIR")
+                .filter(|dir| !dir.is_empty())
+                .map(PathBuf::from)
+                .or_else(|| self.profile.home())
+        } else {
+            self.profile.home()
+        }?;
+        Some(home.join(".credentials.json"))
+    }
+}
 
 struct Credentials {
     access_token: String,
@@ -21,16 +47,16 @@ struct Credentials {
 }
 
 impl Provider for Claude {
-    fn id(&self) -> &'static str {
-        "claude"
+    fn id(&self) -> &str {
+        &self.id
     }
 
-    fn display_name(&self) -> &'static str {
-        "Claude"
+    fn display_name(&self) -> &str {
+        &self.name
     }
 
     fn poll(&self) -> (Option<String>, ProviderStatus) {
-        let Some(creds) = load_credentials() else {
+        let Some(creds) = load_credentials(self) else {
             return (None, ProviderStatus::NoCredentials);
         };
         let plan = creds.subscription.clone();
@@ -59,30 +85,34 @@ impl Provider for Claude {
     }
 }
 
-fn config_dir() -> Option<PathBuf> {
-    std::env::var_os("CLAUDE_CONFIG_DIR")
-        .map(PathBuf::from)
-        .or_else(|| dirs::home_dir().map(|h| h.join(".claude")))
-}
-
-fn load_credentials() -> Option<Credentials> {
-    let from_file = config_dir()
-        .map(|d| d.join(".credentials.json"))
+fn load_credentials(provider: &Claude) -> Option<Credentials> {
+    let from_file = provider
+        .auth_path()
         .and_then(|p| std::fs::read_to_string(p).ok());
-    let raw = from_file.or_else(read_keychain)?;
+    let raw = from_file.or_else(|| read_keychain(&provider.profile))?;
     parse_credentials(&raw)
 }
 
-/// On macOS Claude Code keeps its credentials in the login Keychain.
+/// Claude Code uses a separate Keychain service for each explicit storage directory.
 #[cfg(target_os = "macos")]
-fn read_keychain() -> Option<String> {
+fn read_keychain(profile: &Profile) -> Option<String> {
+    use sha2::{Digest, Sha256};
+
+    let directory = if profile.number == 1 {
+        std::env::var_os("CLAUDE_SECURESTORAGE_CONFIG_DIR")
+            .or_else(|| std::env::var_os("CLAUDE_CONFIG_DIR"))
+    } else {
+        Some(profile.home()?.into_os_string())
+    };
+    let service = match directory.filter(|dir| !dir.is_empty()) {
+        Some(dir) => {
+            let hash = format!("{:x}", Sha256::digest(dir.as_encoded_bytes()));
+            format!("Claude Code-credentials-{}", &hash[..8])
+        }
+        None => "Claude Code-credentials".into(),
+    };
     let out = std::process::Command::new("security")
-        .args([
-            "find-generic-password",
-            "-s",
-            "Claude Code-credentials",
-            "-w",
-        ])
+        .args(["find-generic-password", "-s", &service, "-w"])
         .output()
         .ok()?;
     out.status
@@ -91,7 +121,7 @@ fn read_keychain() -> Option<String> {
 }
 
 #[cfg(not(target_os = "macos"))]
-fn read_keychain() -> Option<String> {
+fn read_keychain(_profile: &Profile) -> Option<String> {
     None
 }
 

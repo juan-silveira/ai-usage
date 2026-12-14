@@ -9,8 +9,10 @@ use std::path::{Path, PathBuf};
 
 use serde_json::{json, Map, Value};
 
+use crate::providers::{Profile, ProviderKind};
+
 pub struct Target {
-    pub provider: &'static str,
+    pub provider: String,
     pub config_path: PathBuf,
     pub events: &'static [&'static str],
 }
@@ -42,25 +44,7 @@ const CODEX_EVENTS: &[&str] = &[
 const HOOK_TIMEOUT_SECS: u64 = 10;
 
 pub fn targets() -> Vec<Target> {
-    let home = dirs::home_dir().unwrap_or_default();
-    let claude_dir = std::env::var_os("CLAUDE_CONFIG_DIR")
-        .map(PathBuf::from)
-        .unwrap_or_else(|| home.join(".claude"));
-    let codex_dir = std::env::var_os("CODEX_HOME")
-        .map(PathBuf::from)
-        .unwrap_or_else(|| home.join(".codex"));
-    vec![
-        Target {
-            provider: "claude",
-            config_path: claude_dir.join("settings.json"),
-            events: CLAUDE_EVENTS,
-        },
-        Target {
-            provider: "codex",
-            config_path: codex_dir.join("hooks.json"),
-            events: CODEX_EVENTS,
-        },
-    ]
+    ["claude", "codex"].into_iter().filter_map(target).collect()
 }
 
 pub fn hook_command(exe: &Path, provider: &str) -> String {
@@ -174,9 +158,9 @@ pub fn install(target: &Target, exe: &Path) -> std::io::Result<()> {
     let mut config = read_config(&target.config_path)?;
     add_hooks(
         &mut config,
-        target.provider,
+        &target.provider,
         target.events,
-        &hook_command(exe, target.provider),
+        &hook_command(exe, &target.provider),
     );
     write_config(&target.config_path, &config)
 }
@@ -200,7 +184,7 @@ pub fn is_installed(target: &Target) -> bool {
                     group
                         .get("hooks")
                         .and_then(Value::as_array)
-                        .is_some_and(|l| l.iter().any(|h| is_ours(h, target.provider)))
+                        .is_some_and(|l| l.iter().any(|h| is_ours(h, &target.provider)))
                 })
         })
 }
@@ -221,12 +205,21 @@ pub fn installed_command(target: &Target) -> Option<String> {
                 .into_iter()
                 .flatten()
         })
-        .find(|h| is_ours(h, target.provider))
+        .find(|h| is_ours(h, &target.provider))
         .and_then(|h| h.get("command")?.as_str().map(str::to_string))
 }
 
 pub fn target(provider: &str) -> Option<Target> {
-    targets().into_iter().find(|t| t.provider == provider)
+    let profile = Profile::parse(provider)?;
+    let (file, events) = match profile.kind {
+        ProviderKind::Claude => ("settings.json", CLAUDE_EVENTS),
+        ProviderKind::Codex => ("hooks.json", CODEX_EVENTS),
+    };
+    Some(Target {
+        provider: provider.into(),
+        config_path: profile.home()?.join(file),
+        events,
+    })
 }
 
 /// Returns true if the file had our hooks.
@@ -235,7 +228,7 @@ pub fn uninstall(target: &Target) -> std::io::Result<bool> {
         return Ok(false);
     }
     let mut config = read_config(&target.config_path)?;
-    let changed = remove_hooks(&mut config, target.provider);
+    let changed = remove_hooks(&mut config, &target.provider);
     if changed {
         write_config(&target.config_path, &config)?;
     }

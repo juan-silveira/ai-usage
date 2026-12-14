@@ -1,8 +1,6 @@
 mod claude;
 mod codex;
-mod copilot;
-mod cursor;
-pub mod openrouter;
+mod profile;
 
 use std::time::Duration;
 
@@ -12,13 +10,11 @@ use crate::model::{ProviderStatus, ProviderUsage};
 
 pub use claude::Claude;
 pub use codex::Codex;
-pub use copilot::Copilot;
-pub use cursor::Cursor;
-pub use openrouter::OpenRouter;
+pub use profile::{Profile, ProviderKind};
 
 pub trait Provider: Send + Sync {
-    fn id(&self) -> &'static str;
-    fn display_name(&self) -> &'static str;
+    fn id(&self) -> &str;
+    fn display_name(&self) -> &str;
     /// Changes when previously cached usage belongs to a different login.
     fn cache_revision(&self) -> Option<String> {
         None
@@ -40,13 +36,20 @@ pub trait Provider: Send + Sync {
 }
 
 pub fn all_providers() -> Vec<Box<dyn Provider>> {
-    vec![
-        Box::new(Claude),
-        Box::new(Codex::Primary),
-        Box::new(Copilot),
-        Box::new(Cursor),
-        Box::new(OpenRouter),
-    ]
+    ["claude", "codex"]
+        .into_iter()
+        .filter_map(Profile::parse)
+        .map(Profile::into_provider)
+        .collect()
+}
+
+impl Profile {
+    pub fn into_provider(self) -> Box<dyn Provider> {
+        match self.kind {
+            ProviderKind::Claude => Box::new(Claude::new(self)),
+            ProviderKind::Codex => Box::new(Codex::new(self)),
+        }
+    }
 }
 
 pub(crate) fn http_agent() -> ureq::Agent {

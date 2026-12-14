@@ -166,8 +166,7 @@ pub fn window_label(w: &UsageWindow) -> String {
             Some(28..=31) => t("window.monthly"),
             Some(n) => tf("window.days", &[("n", &n)]),
         },
-        "credits" => t("window.credits"),
-        "key_limit" => t("window.key_limit"),
+        "monthly" => t("window.monthly"),
         other => {
             if let Some(scope) = other.strip_prefix("weekly_") {
                 tf("window.weekly_scoped", &[("scope", &scope_name(scope))])

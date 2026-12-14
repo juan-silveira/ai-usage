@@ -12,8 +12,6 @@ try {
 const acknowledged = new Map();
 
 const STATUS_TEXT = ["no_credentials", "token_expired", "rate_limited"];
-const CODEX_ACCOUNTS = ["codex", "codex-2", "codex-3"];
-const providerGroup = (id) => CODEX_ACCOUNTS.includes(id) ? "codex" : id;
 const LOCALE = I18N.locale;
 const hhmm = (d) => d.toLocaleTimeString(LOCALE, { hour: "2-digit", minute: "2-digit" });
 
@@ -66,12 +64,12 @@ function renderProvider(p) {
       )
       .join("");
   } else {
-    const text = p.status === "no_credentials" && providerGroup(p.provider) === "codex"
+    const text = p.status === "no_credentials"
       ? t("conn.not_connected")
       : STATUS_TEXT.includes(p.status) ? t(`status.${p.status}`) : t("status.error", { message: p.message });
     body = `<p class="status">${escapeHtml(text)}</p>`;
-    if (providerGroup(p.provider) === "codex" && ["no_credentials", "token_expired"].includes(p.status)) {
-      body += `<button class="text" data-codex-connection="${p.provider}">${escapeHtml(t(p.status === "token_expired" ? "conn.reconnect" : "conn.connect"))}</button>`;
+    if (["no_credentials", "token_expired"].includes(p.status)) {
+      body += `<button class="text" data-connection="${escapeHtml(p.provider)}">${escapeHtml(t(p.status === "token_expired" ? "conn.reconnect" : "conn.connect"))}</button>`;
     }
   }
   return `<section class="card"><h2>${escapeHtml(p.display_name)} ${plan}</h2>${body}${staleNotice(p)}</section>`;
@@ -80,17 +78,9 @@ function renderProvider(p) {
 function renderLimits() {
   const root = document.getElementById("providers");
   if (latest.length === 0) return;
-  const shown = latest.filter(
-    (p) => (p.status !== "no_credentials" || providerGroup(p.provider) === "codex")
-      && (activeTab === "all" || providerGroup(p.provider) === activeTab)
-  );
-  const codex = shown.filter((p) => providerGroup(p.provider) === "codex");
-  root.innerHTML = shown.map((p) => {
-    if (providerGroup(p.provider) !== "codex") return renderProvider(p);
-    return p === codex[0]
-      ? `<div class="codex-accounts">${codex.map(renderProvider).join("")}</div>`
-      : "";
-  }).join("") || `<p class="muted">${escapeHtml(t("limits.none_for_provider"))}</p>`;
+  const shown = latest.filter((p) => activeTab === "all" || providerGroup(p.provider) === activeTab);
+  root.innerHTML = shown.map(renderProvider).join("") ||
+    `<p class="muted">${escapeHtml(t("limits.none_for_provider"))}</p>`;
   const fresh = latest.filter((p) => !p.stale).map((p) => new Date(p.fetched_at));
   const at = fresh.length ? new Date(Math.max(...fresh)) : new Date(latest[0].fetched_at);
   document.getElementById("updated").textContent =
@@ -98,7 +88,7 @@ function renderLimits() {
 }
 
 document.getElementById("providers").addEventListener("click", async (e) => {
-  const id = e.target.closest("[data-codex-connection]")?.dataset.codexConnection;
+  const id = e.target.closest("[data-connection]")?.dataset.connection;
   if (!id) return;
   selectTab("settings");
   await loadConnections();
@@ -118,27 +108,16 @@ function connectedIds() {
   return latest.filter((p) => p.status !== "no_credentials").map((p) => p.provider);
 }
 
-/** Providers known from either the usage poll or live sessions, in poll order. */
-function providerIds() {
-  const ids = [...new Set(latest.filter((p) => p.status !== "no_credentials" || providerGroup(p.provider) === "codex")
-    .map((p) => providerGroup(p.provider)))];
-  for (const s of sessions) if (!ids.includes(s.provider)) ids.push(s.provider);
-  return ids;
-}
-
 function renderTabs() {
-  const ids = providerIds();
-  if (activeTab !== "all" && activeTab !== "settings" && !ids.includes(activeTab) && latest.length) activeTab = "all";
-  // Logo + name; with many providers in a narrow window the CSS hides the
-  // names (the tooltip and accessible label keep them).
-  document.getElementById("tabs").classList.toggle("many", ids.length > 2);
+  const ids = Object.keys(PROVIDERS);
+  if (activeTab !== "all" && activeTab !== "settings" && !ids.includes(activeTab)) activeTab = "all";
   const tab = (id, label, extra, icon) => `
     <button role="tab" class="tab" data-tab="${escapeHtml(id)}" title="${escapeHtml(label)}" aria-label="${escapeHtml(label)}"
       aria-selected="${id === activeTab}" tabindex="${id === activeTab ? 0 : -1}">
       ${icon ? `<img src="${icon}" alt="" />` : ""}<span class="name">${escapeHtml(label)}</span>${extra}
     </button>`;
   const waiting = (id) =>
-    sessions.filter((s) => s.state === "needs_input" && (id === "all" || s.provider === id)).length;
+    sessions.filter((s) => s.state === "needs_input" && (id === "all" || providerGroup(s.provider) === id)).length;
   const alertBadge = (n) => (n ? `<span class="count" title="${escapeHtml(t("tabs.waiting", { n }))}">${n}</span>` : "");
 
   document.getElementById("tabs").innerHTML =
@@ -149,7 +128,7 @@ function renderTabs() {
           .reduce((peak, p) => peakPercent(p) > (peakPercent(peak) ?? -1) ? p : peak, null);
         const pct = peakPercent(usage);
         const pctBadge = pct == null ? "" : `<span class="pct ${worstSeverity(usage)}">${pct.toFixed(0)}%</span>`;
-        const label = id === "codex" ? "Codex" : usage?.display_name ?? PROVIDER_NAME[id] ?? id;
+        const label = PROVIDERS[id].name;
         return tab(id, label, pctBadge + alertBadge(waiting(id)), providerIcon(id));
       })
       .join("") +
@@ -181,12 +160,11 @@ document.getElementById("tabs").addEventListener("click", (e) => {
 
 document.getElementById("tabs").addEventListener("keydown", (e) => {
   if (e.key !== "ArrowLeft" && e.key !== "ArrowRight") return;
-  const ids = ["all", ...providerIds(), "settings"];
+  const ids = ["all", ...Object.keys(PROVIDERS), "settings"];
   const i = ids.indexOf(activeTab);
   selectTab(ids[(i + (e.key === "ArrowRight" ? 1 : ids.length - 1)) % ids.length]);
 });
 
-const PROVIDER_NAME = { claude: "Claude", codex: "Codex 1", "codex-2": "Codex 2", "codex-3": "Codex 3", copilot: "Copilot", cursor: "Cursor", openrouter: "OpenRouter" };
 
 function ago(iso) {
   const secs = Math.max(0, Math.round((Date.now() - new Date(iso)) / 1000));
@@ -196,7 +174,7 @@ function ago(iso) {
 }
 
 function renderSession(s) {
-  const key = `${s.provider}-${s.session_id}`;
+  const key = `${s.provider}:${s.session_id}`;
   const since = s.state === "working" && s.turn_started_at ? s.turn_started_at : s.updated_at;
   const detail = s.detail ?? (s.state === "done" && s.last_turn_secs != null
     ? t("session.turn", { n: Math.max(1, Math.round(s.last_turn_secs / 60)) })
@@ -205,10 +183,10 @@ function renderSession(s) {
     <div class="session ${s.state}${acknowledged.get(key) === s.updated_at ? " acknowledged" : ""}" data-key="${escapeHtml(key)}" title="${escapeHtml(s.cwd)}">
       <div class="main">
         <div class="top">
-          <span class="project">${escapeHtml(s.project)}</span>
+          <span class="project">${escapeHtml(s.title || s.project)}</span>
           <span class="badge"><span class="dot">●</span> ${escapeHtml(t(`session.state.${s.state}`))} · ${ago(since)}</span>
         </div>
-        <div class="detail">${escapeHtml(PROVIDER_NAME[s.provider] ?? s.provider)}${detail ? " · " + escapeHtml(detail) : ""}</div>
+        <div class="detail">${escapeHtml(profileName(s.provider))}${detail ? " · " + escapeHtml(detail) : ""}</div>
       </div>
       <button class="dismiss" data-act="dismiss" title="${escapeHtml(t("session.dismiss"))}"
         aria-label="${escapeHtml(t("session.dismiss"))}">×</button>
@@ -217,7 +195,7 @@ function renderSession(s) {
 
 function renderSessions() {
   const root = document.getElementById("sessions");
-  const shown = sessions.filter((s) => activeTab === "all" || s.provider === activeTab);
+  const shown = sessions.filter((s) => activeTab === "all" || providerGroup(s.provider) === activeTab);
   root.innerHTML = shown.length
     ? shown.map(renderSession).join("")
     : `<p class="muted">${escapeHtml(t("sessions.none"))}</p>`;
@@ -225,7 +203,7 @@ function renderSessions() {
 
 document.getElementById("sessions").addEventListener("click", (e) => {
   if (e.target.dataset.act === "dismiss") {
-    const s = sessions.find((x) => `${x.provider}-${x.session_id}` === e.target.closest(".session").dataset.key);
+    const s = sessions.find((x) => `${x.provider}:${x.session_id}` === e.target.closest(".session").dataset.key);
     if (s) {
       sessions = sessions.filter((x) => x !== s);
       renderSessions();
@@ -236,7 +214,7 @@ document.getElementById("sessions").addEventListener("click", (e) => {
   const card = e.target.closest(".session.needs_input");
   if (card) {
     const key = card.dataset.key;
-    const s = sessions.find((x) => `${x.provider}-${x.session_id}` === key);
+    const s = sessions.find((x) => `${x.provider}:${x.session_id}` === key);
     if (s) acknowledged.set(key, s.updated_at);
     invoke("acknowledge_session", { key });
     renderSessions();
@@ -277,8 +255,6 @@ document.querySelectorAll("[data-preview]").forEach((btn) =>
   btn.addEventListener("click", () => invoke("preview_sound", { sound: btn.dataset.preview }))
 );
 
-const PROVIDER_ICON = { claude: "icons/claude.png", codex: "icons/codex.png", copilot: "icons/copilot.png", cursor: "icons/cursor.png", openrouter: "icons/openrouter.png" };
-const providerIcon = (id) => PROVIDER_ICON[providerGroup(id)];
 let barSettings = null;
 
 /** Mirrors bar.rs so the preview matches what the panel will show. */
@@ -327,7 +303,7 @@ function renderProviderBar() {
     .filter(([id]) => ids.includes(id))
     .map(([id, cfg]) => {
       const usage = latest.find((p) => p.provider === id);
-      const label = usage?.display_name ?? PROVIDER_NAME[id] ?? id;
+      const label = usage?.display_name ?? profileName(id);
       const icon = providerIcon(id);
       const dim = off || !cfg.show ? " disabled" : "";
       return `
@@ -464,9 +440,14 @@ function renderWidgetControls() {
   widgetMove.classList.toggle("active", widgetMoving);
 }
 widgetEnabled.addEventListener("change", async () => {
-  await invoke("set_widget_enabled", { enabled: widgetEnabled.checked });
-  widgetMoving = false;
-  renderWidgetControls();
+  widgetEnabled.disabled = true;
+  try {
+    await invoke("set_widget_enabled", { enabled: widgetEnabled.checked });
+    widgetMoving = false;
+    renderWidgetControls();
+  } finally {
+    widgetEnabled.disabled = false;
+  }
 });
 widgetMove.addEventListener("click", () => invoke("set_widget_moving", { moving: !widgetMoving }));
 widgetOpacity.addEventListener("input", () =>
@@ -548,15 +529,14 @@ function connStatus(id) {
 function renderConnections() {
   const root = document.getElementById("connections");
   if (!connections.length) return;
-  // Don't wipe a code or key being typed. Only while it has text: the code
+  // Don't wipe a code being typed. Only while it has text: the code
   // field stays focused (and empty) after sending, and the list must still
   // update when the sign-in finishes.
   const typing = document.activeElement;
   if (root.contains(typing) && typing.tagName === "INPUT"
-      && ["text", "password"].includes(typing.type) && typing.value) return;
+      && typing.dataset.field === "code" && typing.value) return;
   root.innerHTML = connections
     .map((c) => {
-      if (c.kind !== "cli") return renderOtherConnection(c);
       const st = connStatus(c.provider);
       const icon = providerIcon(c.provider);
       const login = loginState[c.provider] ?? {};
@@ -587,12 +567,9 @@ function renderConnections() {
           : "";
       const logoutBox = login.confirmLogout
         ? `<div class="login">
-            <span>${c.supports_hooks
-              ? escapeHtml(t("conn.logout_confirm", { name: c.name })).replace(
-                  "{command}",
-                  `<code>${escapeHtml(c.provider === "claude" ? "claude auth logout" : "codex logout")}</code>`
-                )
-              : `${escapeHtml(c.name)} · ${escapeHtml(t("conn.disconnect"))}`}</span>
+            <span>${escapeHtml(t("conn.logout_confirm", { name: c.name })).replace(
+              "{command}", `<code>${c.family === "claude" ? "claude auth logout" : "codex logout"}</code>`
+            )}</span>
             <div class="row">
               <button class="text" data-act="logout-confirm">${escapeHtml(t("conn.disconnect"))}</button>
               <button class="text" data-act="logout-cancel">${escapeHtml(t("conn.cancel"))}</button>
@@ -626,63 +603,21 @@ function renderConnections() {
           ${action}
         </div>
         ${loginBox}${logoutBox}${install}
-        ${c.supports_hooks ? `<label class="pref"><span><input type="checkbox" data-act="hooks" ${c.hooks_installed ? "checked" : ""} ${c.cli_path ? "" : "disabled"} />
-          ${escapeHtml(t("conn.hooks"))}</span></label>` : ""}
+        <label class="pref"><span><input type="checkbox" data-act="hooks" ${c.hooks_installed ? "checked" : ""} ${c.cli_path ? "" : "disabled"} />
+          ${escapeHtml(t("conn.hooks"))}</span></label>
+        ${c.launch_command && c.cli_path ? `<div class="row">
+          <span class="muted">${escapeHtml(t("conn.terminal"))}</span>
+          <button class="text" data-act="copy-launch">${escapeHtml(t("conn.copy"))}</button>
+        </div>` : ""}
       </div>`;
     })
     .join("");
 }
 
-/** Providers signed in elsewhere (Copilot, Cursor) or with an API key (OpenRouter). */
-function renderOtherConnection(c) {
-  const st = c.disabled ? { text: t("conn.disabled"), cls: "bad" } : connStatus(c.provider);
-  const icon = providerIcon(c.provider);
-  const login = loginState[c.provider] ?? {};
-  // Copilot/Cursor: "disconnect" stops tracking here, their sign-in stays.
-  let action = "";
-  if (c.kind === "app") {
-    if (c.disabled) action = `<button class="text" data-act="enable">${escapeHtml(t("conn.connect"))}</button>`;
-    else if (st.cls === "ok") action = `<button class="text" data-act="disable">${escapeHtml(t("conn.disconnect"))}</button>`;
-  }
-  const confirm = login.confirmDisable
-    ? `<div class="login">
-        <span>${escapeHtml(t("conn.app_disconnect_confirm", { name: c.name }))}</span>
-        <div class="row">
-          <button class="text" data-act="disable-confirm">${escapeHtml(t("conn.disconnect"))}</button>
-          <button class="text" data-act="logout-cancel">${escapeHtml(t("conn.cancel"))}</button>
-        </div>
-      </div>`
-    : "";
-  let extra;
-  if (c.kind === "key") {
-    extra = c.key_source === "env"
-      ? `<span class="muted">${escapeHtml(t("conn.key_from_env"))}</span>`
-      : `<div class="row">
-          <input type="password" data-field="key" autocomplete="off"
-            placeholder="${escapeHtml(t(c.key_source ? "conn.key_saved" : "conn.key_placeholder"))}" />
-          <button class="text" data-act="save-key">${escapeHtml(t("conn.save"))}</button>
-          ${c.key_source ? `<button class="text" data-act="remove-key">${escapeHtml(t("conn.remove"))}</button>` : ""}
-        </div>`;
-  } else {
-    extra = `<span class="muted">${escapeHtml(t(`conn.hint.${c.provider}`))}</span>`;
-  }
-  return `
-    <div class="conn" data-provider="${escapeHtml(c.provider)}">
-      <div class="head">
-        <div class="who">
-          ${icon ? `<img src="${icon}" alt="" />` : ""}
-          <div><div class="name">${escapeHtml(c.name)}</div>
-          <div class="state ${st.cls}">${escapeHtml(st.text)}</div></div>
-        </div>
-        ${action}
-      </div>
-      ${confirm}${c.disabled ? "" : extra}
-    </div>`;
-}
-
 async function loadConnections() {
   connections = await invoke("get_connections");
   renderConnections();
+  renderWidgetProviders();
 }
 
 document.getElementById("connections").addEventListener("click", async (e) => {
@@ -698,20 +633,6 @@ document.getElementById("connections").addEventListener("click", async (e) => {
     } catch (err) {
       loginState[provider] = { result: false, line: String(err) };
     }
-    await loadConnections();
-  } else if (act === "disable") {
-    loginState[provider] = { confirmDisable: true };
-    renderConnections();
-  } else if (act === "disable-confirm" || act === "enable") {
-    loginState[provider] = {};
-    await invoke("set_provider_enabled", { provider, enabled: act === "enable" });
-    await loadConnections();
-  } else if (act === "save-key" || act === "remove-key") {
-    const input = row.querySelector('[data-field="key"]');
-    const key = act === "save-key" ? input.value.trim() : "";
-    if (act === "save-key" && !key) return;
-    await invoke("set_openrouter_key", { key });
-    input.value = "";
     await loadConnections();
   } else if (act === "logout") {
     loginState[provider] = { confirmLogout: true };
@@ -738,8 +659,13 @@ document.getElementById("connections").addEventListener("click", async (e) => {
   } else if (act === "open-url") {
     e.preventDefault();
     invoke("open_url", { url: loginState[provider]?.url });
-  } else if (act === "copy" || act === "copy-node") {
-    navigator.clipboard?.writeText(act === "copy" ? conn.install_command : conn.node_install);
+  } else if (act.startsWith("copy")) {
+    const command = {
+      copy: conn.install_command,
+      "copy-node": conn.node_install,
+      "copy-launch": conn.launch_command,
+    }[act];
+    await navigator.clipboard.writeText(command);
     e.target.textContent = t("conn.copied");
   }
 });
@@ -771,12 +697,30 @@ listen("login-event", (e) => {
 listen("usage-updated", () => renderConnections());
 loadConnections();
 
+const addProfiles = document.getElementById("add-profiles");
+addProfiles.addEventListener("click", async (e) => {
+  const button = e.target.closest("[data-add-profile]");
+  if (!button || button.disabled) return;
+  button.disabled = true;
+  try {
+    await invoke("add_profile", { provider: button.dataset.addProfile });
+    const [settings] = await Promise.all([invoke("get_settings"), loadConnections()]);
+    barSettings = settings;
+    renderProviderBar();
+    renderWidgetProviders();
+  } catch (err) {
+    alert(t("conn.profile_error", { error: err }));
+  } finally {
+    button.disabled = false;
+  }
+});
+
 // A CLI installed while the app runs shows up without restarting it: check
 // again when the window regains focus, and every few seconds while the
 // preferences are open and a CLI is still missing.
 window.addEventListener("focus", loadConnections);
 setInterval(() => {
-  if (activeTab === "settings" && connections.some((c) => c.kind === "cli" && !c.cli_path)) loadConnections();
+  if (activeTab === "settings" && connections.some((c) => !c.cli_path)) loadConnections();
 }, 4000);
 
 // ---------- Autostart ----------
@@ -828,9 +772,9 @@ language.addEventListener("change", () => invoke("set_language", { language: lan
 const widgetProviders = document.getElementById("widget-providers");
 let widgetShown = [];
 function renderWidgetProviders() {
-  widgetProviders.innerHTML = connectedIds()
+  widgetProviders.innerHTML = connections.map((c) => c.provider)
     .map((id) => `<label><input type="checkbox" data-provider="${escapeHtml(id)}" ${widgetShown.includes(id) ? "checked" : ""} />
-      ${providerIcon(id) ? `<img src="${providerIcon(id)}" alt="" />` : ""}${escapeHtml(PROVIDER_NAME[id] ?? id)}</label>`)
+      ${providerIcon(id) ? `<img src="${providerIcon(id)}" alt="" />` : ""}${escapeHtml(profileName(id))}</label>`)
     .join("");
 }
 widgetProviders.addEventListener("change", (e) => {
@@ -838,10 +782,12 @@ widgetProviders.addEventListener("change", (e) => {
   widgetShown = widgetShown.filter((p) => p !== id).concat(e.target.checked ? [id] : []);
   invoke("set_widget_provider", { provider: id, show: e.target.checked });
 });
-invoke("get_settings").then((s) => {
-  widgetShown = s.widget.providers;
+function updateWidgetProviders(settings) {
+  widgetShown = settings.widget.providers;
   renderWidgetProviders();
-});
+}
+listen("settings-updated", (e) => updateWidgetProviders(e.payload));
+invoke("get_settings").then(updateWidgetProviders);
 
 // ---------- Focus mode ----------
 const muteSelect = document.getElementById("mute");
@@ -931,12 +877,15 @@ function renderApi() {
       : escapeHtml(t("api.note"));
 }
 async function saveApi() {
+  apiEnabled.disabled = true;
   try {
     await invoke("set_api", { enabled: apiEnabled.checked, port: Number(apiPort.value) || 0 });
     apiError = "";
   } catch (err) {
     apiError = String(err);
     if (apiEnabled.checked) apiEnabled.checked = false;
+  } finally {
+    apiEnabled.disabled = false;
   }
   renderApi();
 }

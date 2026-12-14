@@ -14,22 +14,19 @@ use std::process::{Child, ChildStdin, Command, Stdio};
 use std::sync::Mutex;
 
 use ai_usage_core::i18n::tf;
-use ai_usage_core::providers::Codex;
-use ai_usage_core::{cli_locate, hook_install, Provider};
+use ai_usage_core::providers::{Profile, ProviderKind};
+use ai_usage_core::{cli_locate, hook_install};
 use serde::Serialize;
 use tauri::{AppHandle, Emitter, Manager};
 
 struct Agent {
-    id: &'static str,
-    name: &'static str,
-    cli: &'static str,
+    profile: Profile,
     login_args: &'static [&'static str],
     logout_args: &'static [&'static str],
     /// Command that installs the CLI on this OS.
     install: &'static str,
     /// Whether `install` uses npm (and so needs Node.js).
     needs_node: bool,
-    codex: Option<Codex>,
 }
 
 /// Claude Code's own installer, no Node.js needed.
@@ -48,142 +45,173 @@ const NODE_INSTALL: Option<&str> = if cfg!(windows) {
     None
 };
 
-fn agents() -> impl Iterator<Item = Agent> {
-    std::iter::once(Agent {
-        id: "claude",
-        name: "Claude Code",
-        cli: "claude",
-        login_args: &["auth", "login", "--claudeai"],
-        logout_args: &["auth", "logout"],
-        install: CLAUDE_INSTALL,
-        needs_node: false,
-        codex: None,
-    })
-    .chain(Codex::ACCOUNTS.map(|account| Agent {
-        id: account.id(),
-        name: account.display_name(),
-        cli: "codex",
-        login_args: &["login"],
-        logout_args: &["logout"],
-        install: "npm install -g @openai/codex",
-        needs_node: true,
-        codex: Some(account),
-    }))
-}
+const CODEX_FILE_AUTH: &str = r#"cli_auth_credentials_store="file""#;
+const CLAUDE_STORAGE_ENV: &str = "CLAUDE_SECURESTORAGE_CONFIG_DIR";
 
-fn agent(id: &str) -> Result<Agent, String> {
-    agents()
-        .find(|a| a.id == id)
+pub(crate) fn registered_profile(app: &AppHandle, id: &str) -> Result<Profile, String> {
+    let settings = app.state::<crate::Snapshot>();
+    let settings = settings.settings.lock().unwrap();
+    Profile::parse(id)
+        .filter(|_| settings.profile_ids().any(|registered| registered == id))
         .ok_or_else(|| tf("err.unknown_provider", &[("id", &id)]))
 }
 
 impl Agent {
+    fn new(profile: Profile) -> Self {
+        let (login_args, logout_args, install, needs_node): (&[_], &[_], _, _) = match profile.kind
+        {
+            ProviderKind::Claude => (
+                &["auth", "login", "--claudeai"],
+                &["auth", "logout"],
+                CLAUDE_INSTALL,
+                false,
+            ),
+            ProviderKind::Codex => (
+                &["login"],
+                &["logout"],
+                "npm install -g @openai/codex",
+                true,
+            ),
+        };
+        Self {
+            profile,
+            login_args,
+            logout_args,
+            install,
+            needs_node,
+        }
+    }
+
+    fn cli(&self) -> &'static str {
+        self.profile.kind.id()
+    }
+
     fn command(&self, cli: &Path, args: &[&str]) -> Result<Command, String> {
         let mut command = Command::new(cli);
-        command.args(args).env("PATH", cli_locate::child_path(cli));
-        if let Some(account @ (Codex::Second | Codex::Third)) = self.codex {
-            let home = account.home().ok_or("Codex profile directory unavailable")?;
-            let mut dir = std::fs::DirBuilder::new();
-            dir.recursive(true);
-            #[cfg(unix)]
-            {
-                use std::os::unix::fs::DirBuilderExt;
-                dir.mode(0o700);
+        command.env("PATH", cli_locate::child_path(cli));
+        if self.profile.number > 1 {
+            let home = prepare_home(&self.profile)?;
+            command.env(self.profile.kind.config_env(), &home);
+            match self.profile.kind {
+                ProviderKind::Claude => {
+                    command.env(CLAUDE_STORAGE_ENV, home);
+                }
+                ProviderKind::Codex => {
+                    command.args(["-c", CODEX_FILE_AUTH]);
+                }
             }
-            dir.create(&home).map_err(|e| e.to_string())?;
-            command
-                .env("CODEX_HOME", home)
-                .args(["-c", "cli_auth_credentials_store=\"file\""]);
         }
+        command.args(args);
         Ok(command)
     }
+
+    fn launch_command(&self) -> Option<String> {
+        if self.profile.number == 1 {
+            return None;
+        }
+        let home = self.profile.home()?;
+        let home = shell_quote(&home.to_string_lossy());
+        let mut environment = vec![self.profile.kind.config_env()];
+        if self.profile.kind == ProviderKind::Claude {
+            environment.push(CLAUDE_STORAGE_ENV);
+        }
+        let mut command = String::new();
+        for variable in environment {
+            if cfg!(windows) {
+                command.push_str(&format!("$env:{variable} = {home}; "));
+            } else {
+                command.push_str(&format!("{variable}={home} "));
+            }
+        }
+        command.push_str(self.cli());
+        if self.profile.kind == ProviderKind::Codex {
+            command.push_str(&format!(" -c {}", shell_quote(CODEX_FILE_AUTH)));
+        }
+        Some(command)
+    }
+}
+
+fn shell_quote(value: &str) -> String {
+    let quote = if cfg!(windows) { "''" } else { r"'\''" };
+    format!("'{}'", value.replace('\'', quote))
+}
+
+fn prepare_home(profile: &Profile) -> Result<PathBuf, String> {
+    let home = profile.home().ok_or("Profile directory unavailable")?;
+    let mut dir = std::fs::DirBuilder::new();
+    dir.recursive(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::DirBuilderExt;
+        dir.mode(0o700);
+    }
+    dir.create(&home).map_err(|e| e.to_string())?;
+    Ok(home)
 }
 
 #[derive(Serialize)]
 pub struct Connection {
-    provider: &'static str,
-    name: &'static str,
-    /// "cli": signs in through the agent's CLI and can install hooks;
-    /// "app": uses another app's sign-in (nothing to do here);
-    /// "key": needs an API key typed in the app.
-    kind: &'static str,
+    provider: String,
+    family: &'static str,
+    name: String,
     cli_path: Option<PathBuf>,
     install_command: &'static str,
-    /// Set when the install command needs npm and it isn't found: how to
-    /// get Node.js first ("" when there's no single command, e.g. Linux).
+    launch_command: Option<String>,
+    /// How to get Node.js before installing an npm-based CLI.
     node_install: Option<&'static str>,
     hooks_installed: bool,
-    supports_hooks: bool,
     login_running: bool,
     login_blocked: bool,
-    /// For "key": where the key comes from ("env" or "file"), if any.
-    key_source: Option<&'static str>,
-    /// Turned off in the app ("app" kind only).
-    disabled: bool,
 }
-
-/// Providers without a CLI sign-in of their own: (id, name, kind).
-const OTHERS: &[(&str, &str, &str)] = &[
-    ("copilot", "GitHub Copilot", "app"),
-    ("cursor", "Cursor", "app"),
-    ("openrouter", "OpenRouter", "key"),
-];
 
 #[derive(Default)]
 pub struct Logins(Mutex<HashMap<String, (Child, ChildStdin)>>);
 
+fn login_in_family(running: &HashMap<String, (Child, ChildStdin)>, kind: ProviderKind) -> bool {
+    running
+        .keys()
+        .any(|id| Profile::parse(id).is_some_and(|profile| profile.kind == kind))
+}
+
 #[tauri::command]
 pub fn get_connections(app: AppHandle) -> Vec<Connection> {
-    let logins = app.state::<Logins>();
-    let running = logins.0.lock().unwrap();
-    let disabled = app
+    let profiles: Vec<_> = app
         .state::<crate::Snapshot>()
         .settings
         .lock()
         .unwrap()
-        .disabled_providers
-        .clone();
-    let codex_signing_in = Codex::ACCOUNTS
-        .iter()
-        .any(|account| running.contains_key(account.id()));
+        .profiles()
+        .collect();
+    let logins = app.state::<Logins>();
+    let running = logins.0.lock().unwrap();
+    let claude_cli = cli_locate::find("claude");
     let codex_cli = cli_locate::find("codex");
     let codex_node_install = cli_locate::find("npm").is_none();
-    let agents = agents().map(|a| Connection {
-        provider: a.id,
-        name: a.name,
-        kind: "cli",
-        cli_path: if a.codex.is_some() {
-            codex_cli.clone()
-        } else {
-            cli_locate::find(a.cli)
-        },
-        install_command: a.install,
-        node_install: (a.needs_node && codex_node_install)
-            .then_some(NODE_INSTALL.unwrap_or("")),
-        hooks_installed: hook_install::target(a.id).is_some_and(|t| hook_install::is_installed(&t)),
-        supports_hooks: matches!(a.id, "claude" | "codex"),
-        login_running: running.contains_key(a.id),
-        login_blocked: a.codex.is_some() && codex_signing_in,
-        key_source: None,
-        disabled: false,
-    });
-    let others = OTHERS.iter().map(|&(id, name, kind)| Connection {
-        provider: id,
-        name,
-        kind,
-        cli_path: None,
-        install_command: "",
-        node_install: None,
-        hooks_installed: false,
-        supports_hooks: false,
-        login_running: false,
-        login_blocked: false,
-        key_source: (id == "openrouter")
-            .then(ai_usage_core::providers::openrouter::key_source)
-            .flatten(),
-        disabled: disabled.iter().any(|d| d == id),
-    });
-    agents.chain(others).collect()
+    profiles
+        .into_iter()
+        .map(Agent::new)
+        .map(|agent| {
+            let id = agent.profile.id();
+            let kind = agent.profile.kind;
+            Connection {
+                family: kind.id(),
+                name: agent.profile.display_name(),
+                cli_path: match kind {
+                    ProviderKind::Claude => claude_cli.clone(),
+                    ProviderKind::Codex => codex_cli.clone(),
+                },
+                install_command: agent.install,
+                launch_command: agent.launch_command(),
+                node_install: (agent.needs_node && codex_node_install)
+                    .then_some(NODE_INSTALL.unwrap_or("")),
+                hooks_installed: hook_install::target(&id)
+                    .is_some_and(|target| hook_install::is_installed(&target)),
+                login_running: running.contains_key(&id),
+                login_blocked: login_in_family(&running, kind),
+                provider: id,
+            }
+        })
+        .collect()
 }
 
 #[derive(Clone, Serialize)]
@@ -199,11 +227,11 @@ struct LoginEvent {
 
 #[tauri::command]
 pub fn start_login(app: AppHandle, provider: String) -> Result<(), String> {
-    let agent = agent(&provider)?;
-    let cli = cli_locate::find(agent.cli).ok_or_else(|| {
+    let agent = Agent::new(registered_profile(&app, &provider)?);
+    let cli = cli_locate::find(agent.cli()).ok_or_else(|| {
         tf(
             "err.cli_not_found_install",
-            &[("cli", &agent.cli), ("install", &agent.install)],
+            &[("cli", &agent.cli()), ("install", &agent.install)],
         )
     })?;
 
@@ -212,9 +240,7 @@ pub fn start_login(app: AppHandle, provider: String) -> Result<(), String> {
     if running.contains_key(&provider) {
         return Ok(());
     }
-    if agent.codex.is_some()
-        && Codex::ACCOUNTS.iter().any(|a| running.contains_key(a.id()))
-    {
+    if login_in_family(&running, agent.profile.kind) {
         return Err(ai_usage_core::i18n::t("conn.finish_in_browser"));
     }
     let mut child = agent
@@ -223,7 +249,7 @@ pub fn start_login(app: AppHandle, provider: String) -> Result<(), String> {
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .spawn()
-        .map_err(|e| tf("err.cli_start", &[("cli", &agent.cli), ("error", &e)]))?;
+        .map_err(|e| tf("err.cli_start", &[("cli", &agent.cli()), ("error", &e)]))?;
     let stdin = child.stdin.take().ok_or("no stdin")?;
     let stdout = child.stdout.take().ok_or("no stdout")?;
     let stderr = child.stderr.take().ok_or("no stderr")?;
@@ -311,14 +337,14 @@ pub fn cancel_login(app: AppHandle, provider: String) {
 /// provider reads — and so also signs the CLI itself out.
 #[tauri::command]
 pub async fn logout(app: AppHandle, provider: String) -> Result<(), String> {
-    let agent = agent(&provider)?;
-    let cli = cli_locate::find(agent.cli)
-        .ok_or_else(|| tf("err.cli_not_found", &[("cli", &agent.cli)]))?;
+    let agent = Agent::new(registered_profile(&app, &provider)?);
+    let cli = cli_locate::find(agent.cli())
+        .ok_or_else(|| tf("err.cli_not_found", &[("cli", &agent.cli())]))?;
     let out = agent
         .command(&cli, agent.logout_args)?
         .stdin(Stdio::null())
         .output()
-        .map_err(|e| tf("err.cli_start", &[("cli", &agent.cli), ("error", &e)]))?;
+        .map_err(|e| tf("err.cli_start", &[("cli", &agent.cli()), ("error", &e)]))?;
     app.state::<crate::Snapshot>()
         .poller
         .lock()
@@ -332,7 +358,7 @@ pub async fn logout(app: AppHandle, provider: String) -> Result<(), String> {
         Err(if err.is_empty() {
             tf(
                 "err.cli_exit",
-                &[("cli", &agent.cli), ("status", &out.status)],
+                &[("cli", &agent.cli()), ("status", &out.status)],
             )
         } else {
             err
@@ -340,47 +366,17 @@ pub async fn logout(app: AppHandle, provider: String) -> Result<(), String> {
     }
 }
 
-/// Stops or resumes tracking a provider that signs in elsewhere (Copilot,
-/// Cursor). Their own sign-in is not touched: signing out of `gh` would
-/// break the GitHub CLI, and out of Cursor, the editor.
-#[tauri::command]
-pub fn set_provider_enabled(app: AppHandle, provider: String, enabled: bool) -> Result<(), String> {
-    let disabled = crate::change_settings(&app, |s| {
-        s.disabled_providers.retain(|p| *p != provider);
-        if !enabled {
-            s.disabled_providers.push(provider.clone());
-        }
-    })?
-    .disabled_providers;
-    let snapshot = app.state::<crate::Snapshot>();
-    let mut poller = snapshot.poller.lock().unwrap();
-    poller.set_disabled(disabled);
-    poller.forget(&provider);
-    drop(poller);
-    crate::refresh_now(app);
-    Ok(())
-}
-
-/// Saves the OpenRouter API key (an empty one removes it) and checks it now.
-#[tauri::command]
-pub fn set_openrouter_key(app: AppHandle, key: String) -> Result<(), String> {
-    ai_usage_core::providers::openrouter::save_key(&key).map_err(|e| e.to_string())?;
-    app.state::<crate::Snapshot>()
-        .poller
-        .lock()
-        .unwrap()
-        .forget("openrouter");
-    crate::refresh_now(app);
-    Ok(())
-}
-
 /// Turns live session hooks on or off. The hooks run this app's own
 /// executable (`<app> hook <provider>`), so no separate CLI is needed.
 #[tauri::command]
-pub fn set_hooks(provider: String, enabled: bool) -> Result<(), String> {
+pub fn set_hooks(app: AppHandle, provider: String, enabled: bool) -> Result<(), String> {
+    let profile = registered_profile(&app, &provider)?;
     let target = hook_install::target(&provider)
         .ok_or_else(|| tf("err.unknown_provider", &[("id", &provider)]))?;
     if enabled {
+        if profile.number > 1 {
+            prepare_home(&profile)?;
+        }
         let exe = std::env::current_exe().map_err(|e| e.to_string())?;
         let exe = exe.canonicalize().unwrap_or(exe);
         hook_install::install(&target, &exe).map_err(|e| e.to_string())

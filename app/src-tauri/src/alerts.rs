@@ -8,6 +8,7 @@ use std::collections::HashMap;
 use std::time::{Duration, Instant};
 
 use ai_usage_core::i18n::tf;
+use ai_usage_core::providers::Profile;
 use ai_usage_core::{Session, SessionState};
 use chrono::{DateTime, Utc};
 
@@ -43,14 +44,14 @@ pub struct AlertTracker {
 }
 
 pub fn session_key(s: &Session) -> String {
-    format!("{}-{}", s.provider, s.session_id)
+    format!("{}:{}", s.provider, s.session_id)
 }
 
-fn provider_name(provider: &str) -> &str {
-    match provider {
-        "claude" => "Claude",
-        "codex" => "Codex",
-        other => other,
+fn provider_name(provider: &str) -> String {
+    match Profile::parse(provider) {
+        Some(profile) if profile.number == 1 && provider == "codex" => "Codex".into(),
+        Some(profile) => profile.display_name(),
+        None => provider.into(),
     }
 }
 
@@ -92,7 +93,7 @@ impl AlertTracker {
                                 title: tf("alert.needs_input", &[("name", &name)]),
                                 body: describe(s),
                             }),
-                            SessionState::Done if entered => alerts.push(done_alert(name, s)),
+                            SessionState::Done if entered => alerts.push(done_alert(&name, s)),
                             _ => {}
                         }
                     }
@@ -156,6 +157,7 @@ mod tests {
             session_id: "s".into(),
             cwd: "/p/proj".into(),
             project: "proj".into(),
+            title: None,
             state,
             detail: None,
             detail_kind: None,
@@ -194,7 +196,7 @@ mod tests {
         let a = t.update(&waiting, t0 + REMINDER_EVERY);
         assert_eq!(a[0].title, tf("alert.reminder", &[("name", &"Claude")]));
 
-        t.acknowledge("claude-s");
+        t.acknowledge(&session_key(&waiting[0]));
         assert!(t.update(&waiting, t0 + REMINDER_EVERY * 3).is_empty());
     }
 }
