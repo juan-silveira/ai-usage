@@ -20,12 +20,12 @@ A system-tray monitor for Claude Code and OpenAI Codex on **Linux, Windows and m
   </tr>
 </table>
 
-<p align="center"><img src="docs/screenshots/widget.png" alt="Floating widget" /><br /><sub>Floating widget (click-through, always on top)</sub></p>
+<p align="center"><img src="docs/screenshots/widget.png" alt="Floating widget" /><br /><sub>Floating widget (directly draggable, always on top)</sub></p>
 
 
-It needs no password or account of its own: it reuses the credentials the
-CLIs already store on your machine, **read-only** (it never refreshes or
-rewrites tokens, so it can't sign the CLI out).
+It needs no password or account of its own: it reads credentials stored by
+the official CLIs. Usage checks are **read-only** and never refresh or rewrite
+tokens. Codex sign-ins use separate profiles managed through Connections.
 
 ## Languages
 
@@ -104,13 +104,32 @@ sign-in expired, not connected) with:
   Without the CLI installed, it shows the install command. The CLIs are found
   even outside the desktop's PATH (asdf, nvm, volta, global npm).
 - **Disconnect**: runs `claude auth logout` / `codex logout` after a
-  confirmation — this also signs the CLI out in the terminal, since the app
-  uses the CLI's credentials.
-- **Add Claude / Add Codex** creates an additional profile. Each profile has
+  confirmation. Claude shares the CLI's credentials, so it also signs out in
+  the terminal. Codex disconnects only the selected usage profile.
+  Disconnect keeps the profile, its name and its display preferences.
+- **Remove account** is available for additional profiles, even after
+  disconnecting. Confirm the displayed profile name to remove its local login,
+  AI Usage hooks, preferences and widget entry. Your online account and chats
+  are preserved. The original Claude and Codex profiles can only be disconnected.
+- **Codex percentage** in General defaults to **Remaining** for all Codex
+  accounts. Select **Used** to display consumption instead. The widget, usage
+  cards and menu bar follow this setting. Peak still selects the most used
+  window. Alerts, warning colors and the local API always use consumption.
+- **All Codex profiles**, including Codex 1, use independent logins under the
+  app's `codex-accounts` directory. Existing saved accounts and custom names
+  are preserved. Sign in to each new account once through Connections;
+  switching accounts in Codex does not change the widget’s saved accounts.
+  Versions that followed the active Codex login for Codex 1 require connecting
+  that profile once after updating. Live session and question detection still
+  follows the active Codex sessions.
+- A new installation starts with one unnamed profile for each provider.
+  Use **Add Claude / Add Codex** as often as needed. Edit **Name** under
+  **Connections** even if the profile is hidden in the menu bar. Each profile has
   its own sign-in, usage and live-session settings. Use **Copy** next to
   **Terminal command** to launch that profile outside the app.
 - Connected profiles appear in the floating widget by default with their
-  provider logo. You can choose which profiles to display under **Widget**.
+  custom name or a numbered provider icon. You can choose which profiles to
+  display under **Widget**. Scroll to see more accounts in long lists.
 - **Live sessions**: installs or removes the hooks. They call the app's own
   executable (`ai-usage-app hook claude`), so the `ai-usage` CLI isn't needed.
   On Linux and macOS, open local Codex chats in the ChatGPT app appear automatically under
@@ -135,12 +154,20 @@ queued.
 
 ### Floating widget
 
-An optional transparent window that stays on top and lets clicks through to
-whatever is behind it. Use "Move" in the preferences, drag it, and
-double-click to pin it again. You can pick which providers it shows, the
+An optional transparent window that stays on top. Drag anywhere on it to
+move it; the position saves automatically relative to that monitor.
+If a monitor is disconnected, the widget returns to an available screen.
+The position follows its monitor when the screen arrangement or scale changes.
+The widget also uses the custom provider names from the tray preferences.
+Use **Bring to main screen** in preferences to recover it at any time.
+You can pick which providers it shows, the
 background colour and opacity (the text follows the colour's brightness), and
 whether sessions appear as a summary ("2 working"), one per line (project,
 state and time, most urgent first) or not at all.
+
+This customized `-widget` build disables official in-place updates to keep its
+local changes. Integrate future upstream changes in the source and rebuild
+instead of replacing it with an official release.
 
 ### Local API
 
@@ -234,7 +261,7 @@ AppImage. `.deb`/`.rpm` installs open the download page instead.
 | Provider | Credentials read | Endpoint |
 |---|---|---|
 | Claude | `~/.claude/.credentials.json` (or `$CLAUDE_CONFIG_DIR`); on macOS, Keychain `Claude Code-credentials` | `GET api.anthropic.com/api/oauth/usage` |
-| Codex | `~/.codex/auth.json` (or `$CODEX_HOME`) | `GET chatgpt.com/backend-api/wham/usage` |
+| Codex | Independent `codex-accounts/<profile-id>/auth.json` under the AI Usage state directory | `GET chatgpt.com/backend-api/wham/usage` |
 
 The endpoints are internal and may change. Usage windows are classified by
 their length. Codex Free has a 30-day window, and Plus and Pro have 5-hour

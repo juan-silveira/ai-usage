@@ -20,7 +20,7 @@ use std::time::{Duration, Instant};
 
 use ai_usage_core::codex_questions::CodexQuestions;
 use ai_usage_core::i18n::{self, t, tf};
-use ai_usage_core::providers::Profile;
+use ai_usage_core::providers::{Profile, ProviderKind};
 use ai_usage_core::{list_sessions, Poller, ProviderUsage, Session};
 use serde::{Deserialize, Serialize};
 use tauri::image::Image;
@@ -54,6 +54,9 @@ struct Settings {
     providers: BTreeMap<String, ProviderBar>,
     #[serde(default)]
     bar_reset: BarReset,
+    /// Display preference only. Usage events and thresholds always use consumption.
+    #[serde(default = "enabled")]
+    codex_remaining: bool,
     /// Usage levels (%) that trigger an alert, ascending.
     /// Alert levels (%) for the 5-hour session window, ascending.
     #[serde(default = "default_thresholds")]
@@ -97,6 +100,9 @@ struct Settings {
     /// Additional local profiles. Missing in settings written before profiles were configurable.
     #[serde(default)]
     profiles: Option<Vec<String>>,
+    /// Never assign a removed profile's directory or session history to a new account.
+    #[serde(default)]
+    last_removed: BTreeMap<String, usize>,
     /// Interface language: a code from `i18n::LOCALES`, or "auto".
     #[serde(default = "auto_language")]
     language: String,
@@ -177,6 +183,7 @@ impl Default for Settings {
             bar_format: BarFormat::default(),
             providers: BTreeMap::new(),
             bar_reset: BarReset::default(),
+            codex_remaining: true,
             alert_session: default_thresholds(),
             alert_weekly: default_thresholds(),
             sound_needs_input: true,
@@ -190,6 +197,7 @@ impl Default for Settings {
             mute: Mute::Off,
             api_enabled: false,
             profiles: None,
+            last_removed: BTreeMap::new(),
             api_port: default_api_port(),
             theme: ThemeChoice::default(),
             autostart_configured: false,
@@ -212,28 +220,91 @@ impl Settings {
             .and_then(|p| std::fs::read(p).ok())
             .and_then(|b| serde_json::from_slice(&b).ok())
             .unwrap_or_default();
-        if settings.profiles.is_none() {
-            let mut profiles = Vec::new();
-            for id in ["codex-2", "codex-3"] {
-                let existing = Profile::parse(id)
-                    .and_then(|profile| profile.home())
-                    .is_some_and(|home| home.is_dir());
-                if existing
-                    || settings.providers.contains_key(id)
-                    || settings.widget.providers.iter().any(|p| p == id)
-                {
-                    profiles.push(id.to_owned());
-                    if !settings.widget.providers.iter().any(|p| p == id) {
-                        settings.widget.providers.push(id.to_owned());
+        let accounts = ai_usage_core::sessions::state_dir()
+            .and_then(|p| p.parent().map(|dir| dir.join("codex-accounts")));
+        settings.restore_profiles(accounts.as_deref());
+        if updates::custom_build() {
+            settings.check_updates = false;
+        }
+        settings
+    }
+
+    fn restore_profiles(&mut self, accounts: Option<&std::path::Path>) {
+        // Only legacy settings lack a registry. Reconstruct it from the
+        // existing choices and saved logins, never from a fixed slot count.
+        let mut ids = self.profiles.take().unwrap_or_else(|| {
+            let mut known: Vec<_> = self
+                .providers
+                .keys()
+                .cloned()
+                .chain(self.widget.providers.iter().cloned())
+                .collect();
+            if let Some(entries) = accounts.and_then(|dir| std::fs::read_dir(dir).ok()) {
+                for entry in entries.flatten() {
+                    let Ok(id) = entry.file_name().into_string() else {
+                        continue;
+                    };
+                    if !Profile::parse(&id)
+                        .is_some_and(|p| p.kind == ProviderKind::Codex && p.number > 1)
+                        || !entry.file_type().is_ok_and(|ty| ty.is_dir())
+                        || !entry.path().join("auth.json").is_file()
+                        || known.contains(&id)
+                    {
+                        continue;
                     }
+                    self.widget.providers.push(id.clone());
+                    known.push(id);
                 }
             }
-            settings.profiles = Some(profiles);
-        }
-        let ids: Vec<_> = settings.profile_ids().map(str::to_owned).collect();
-        settings.providers.retain(|id, _| ids.contains(id));
-        settings.widget.providers.retain(|id| ids.contains(id));
-        settings
+            known
+        });
+        ids.retain(|id| Profile::parse(id).is_some_and(|p| p.number > 1));
+        ids.sort_unstable();
+        ids.dedup();
+        self.profiles = Some(ids);
+        let ids: Vec<_> = self.profile_ids().map(str::to_owned).collect();
+        self.providers.retain(|id, _| ids.contains(id));
+        self.widget.providers.retain(|id| ids.contains(id));
+    }
+
+    fn append_profile(&mut self, kind: ProviderKind) -> String {
+        let number = self
+            .profiles()
+            .filter(|profile| profile.kind == kind)
+            .map(|profile| profile.number)
+            .chain(self.last_removed.get(kind.id()).copied())
+            .max()
+            .unwrap_or(1)
+            .checked_add(1)
+            .unwrap_or_else(|| {
+                // A manually imported profile can have the largest possible number.
+                (2..)
+                    .find(|&n| {
+                        !self
+                            .profile_ids()
+                            .any(|id| id == Profile { kind, number: n }.id())
+                    })
+                    .unwrap()
+            });
+        let id = Profile { kind, number }.id();
+        self.profiles.get_or_insert_with(Vec::new).push(id.clone());
+        self.widget.providers.push(id.clone());
+        id
+    }
+
+    fn remove_profile(&mut self, id: &str) -> Result<Profile, String> {
+        let profile = Profile::parse(id)
+            .filter(|p| p.number > 1 && self.profile_ids().any(|registered| registered == id))
+            .ok_or_else(|| tf("err.unknown_provider", &[("id", &id)]))?;
+        self.profiles.as_mut().unwrap().retain(|p| p != id);
+        self.providers.remove(id);
+        self.widget.providers.retain(|p| p != id);
+        let last = self
+            .last_removed
+            .entry(profile.kind.id().into())
+            .or_default();
+        *last = (*last).max(profile.number);
+        Ok(profile)
     }
 
     fn profile_ids(&self) -> impl Iterator<Item = &str> {
@@ -248,14 +319,22 @@ impl Settings {
         profiles.into_iter()
     }
 
-    fn save(&self, app: &AppHandle) -> std::io::Result<()> {
+    fn save_after(
+        &self,
+        app: &AppHandle,
+        before_commit: impl FnOnce() -> std::io::Result<()>,
+    ) -> std::io::Result<()> {
         let path = Self::path(app).ok_or_else(|| std::io::Error::other("no config dir"))?;
         if let Some(dir) = path.parent() {
             std::fs::create_dir_all(dir)?;
         }
         let temp = path.with_extension("json.tmp");
         std::fs::write(&temp, serde_json::to_vec_pretty(self)?)?;
-        std::fs::rename(temp, path)
+        let result = before_commit().and_then(|_| std::fs::rename(&temp, path));
+        if result.is_err() {
+            let _ = std::fs::remove_file(temp);
+        }
+        result
     }
 }
 
@@ -338,10 +417,18 @@ fn get_settings(state: State<Snapshot>) -> SettingsView {
 
 #[tauri::command]
 fn set_provider_bar(app: AppHandle, provider: String, config: ProviderBar) -> Result<(), String> {
-    connect::registered_profile(&app, &provider)?;
     change_settings(&app, |s| {
-        s.providers.insert(provider, config);
+        if s.profile_ids().any(|id| id == provider) {
+            s.providers.insert(provider, config);
+        }
     })?;
+    update_tray(&app);
+    Ok(())
+}
+
+#[tauri::command]
+fn set_codex_remaining(app: AppHandle, remaining: bool) -> Result<(), String> {
+    change_settings(&app, |s| s.codex_remaining = remaining)?;
     update_tray(&app);
     Ok(())
 }
@@ -407,7 +494,9 @@ pub(crate) fn change_settings(
         let mut current = snapshot.settings.lock().unwrap();
         let mut updated = current.clone();
         change(&mut updated);
-        updated.save(app).map_err(|e| e.to_string())?;
+        updated
+            .save_after(app, || Ok(()))
+            .map_err(|e| e.to_string())?;
         *current = updated.clone();
         updated
     };
@@ -448,8 +537,10 @@ fn set_widget_sessions(app: AppHandle, mode: widget::SessionsMode) -> Result<(),
 
 #[tauri::command]
 fn set_widget_provider(app: AppHandle, provider: String, show: bool) -> Result<(), String> {
-    connect::registered_profile(&app, &provider)?;
     change_settings(&app, |s| {
+        if !s.profile_ids().any(|id| id == provider) {
+            return;
+        }
         let shown = &mut s.widget.providers;
         shown.retain(|p| *p != provider);
         if show {
@@ -460,15 +551,8 @@ fn set_widget_provider(app: AppHandle, provider: String, show: bool) -> Result<(
 }
 
 #[tauri::command]
-fn set_widget_moving(app: AppHandle, moving: bool) -> Result<(), String> {
-    if let Some(pos) = widget::set_moving(&app, moving) {
-        change_settings(&app, |s| {
-            s.widget.x = Some(pos.x);
-            s.widget.y = Some(pos.y);
-        })?;
-    }
-    let _ = app.emit("widget-moving", moving);
-    Ok(())
+async fn reset_widget_position(app: AppHandle) -> Result<(), String> {
+    widget::reset_position(&app).map_err(|e| e.to_string())
 }
 
 #[tauri::command]
@@ -478,6 +562,7 @@ fn widget_fit(app: AppHandle, width: f64, height: f64) {
 
 #[derive(Serialize)]
 struct UpdateStatus {
+    custom_build: bool,
     current: &'static str,
     update: Option<UpdateInfo>,
     error: Option<String>,
@@ -505,6 +590,7 @@ fn check_updates(app: &AppHandle) -> UpdateStatus {
         }
     }
     UpdateStatus {
+        custom_build: updates::custom_build(),
         current: updates::CURRENT,
         update: result.as_ref().ok().cloned().flatten(),
         error: result.err(),
@@ -516,6 +602,7 @@ async fn check_updates_now(app: AppHandle) -> UpdateStatus {
     tauri::async_runtime::spawn_blocking(move || check_updates(&app))
         .await
         .unwrap_or(UpdateStatus {
+            custom_build: updates::custom_build(),
             current: updates::CURRENT,
             update: None,
             error: Some("falha ao verificar".into()),
@@ -525,6 +612,7 @@ async fn check_updates_now(app: AppHandle) -> UpdateStatus {
 #[tauri::command]
 fn get_update(state: State<Snapshot>) -> UpdateStatus {
     UpdateStatus {
+        custom_build: updates::custom_build(),
         current: updates::CURRENT,
         update: state.update.lock().unwrap().clone(),
         error: None,
@@ -618,8 +706,8 @@ async fn install_update(app: AppHandle) -> Result<(), String> {
     use tauri_plugin_updater::UpdaterExt;
     // A development build isn't an installed bundle: the updater would
     // replace the build output with the release AppImage.
-    if cfg!(debug_assertions) {
-        return Err("development build".into());
+    if cfg!(debug_assertions) || updates::custom_build() {
+        return Err("This custom build requires a manually integrated update.".into());
     }
     let update = app
         .updater()
@@ -843,28 +931,17 @@ fn poll_usage(app: &AppHandle) {
 }
 
 #[tauri::command]
-fn add_profile(app: AppHandle, provider: String) -> Result<(), String> {
+fn add_profile(app: AppHandle, provider: String) -> Result<String, String> {
     let kind = Profile::parse(&provider)
         .filter(|profile| profile.number == 1)
         .ok_or_else(|| tf("err.unknown_provider", &[("id", &provider)]))?
         .kind;
+    let mut id = String::new();
     change_settings(&app, |settings| {
-        let number = settings
-            .profiles()
-            .filter(|profile| profile.kind == kind)
-            .map(|profile| profile.number)
-            .max()
-            .unwrap_or(1)
-            + 1;
-        let id = Profile { kind, number }.id();
-        settings
-            .profiles
-            .get_or_insert_with(Vec::new)
-            .push(id.clone());
-        settings.widget.providers.push(id);
+        id = settings.append_profile(kind);
     })?;
     refresh_now(app);
-    Ok(())
+    Ok(id)
 }
 
 fn poll_sessions(app: &AppHandle) {
@@ -976,6 +1053,7 @@ fn update_tray(app: &AppHandle) {
             &sessions,
             settings.bar_format,
             settings.bar_reset,
+            settings.codex_remaining,
             &settings.providers,
             chrono::Utc::now(),
         );
@@ -1105,6 +1183,7 @@ fn main() {
         .manage(Snapshot::default())
         .manage(connect::Logins::default())
         .manage(api::Api::default())
+        .manage(widget::PositionState::default())
         .invoke_handler(tauri::generate_handler![
             get_usage,
             add_profile,
@@ -1113,6 +1192,7 @@ fn main() {
             dismiss_session,
             get_settings,
             set_bar_format,
+            set_codex_remaining,
             set_provider_bar,
             set_bar_reset,
             set_alert_thresholds,
@@ -1121,7 +1201,7 @@ fn main() {
             set_widget_color,
             set_widget_sessions,
             set_widget_provider,
-            set_widget_moving,
+            reset_widget_position,
             widget_fit,
             check_updates_now,
             get_update,
@@ -1138,6 +1218,7 @@ fn main() {
             connect::send_login_code,
             connect::cancel_login,
             connect::logout,
+            connect::remove_profile,
             connect::set_hooks,
             open_update,
             install_update,
@@ -1267,9 +1348,19 @@ fn main() {
                 poll_sessions(&handle);
                 std::thread::sleep(SESSION_POLL_INTERVAL);
             });
+            let handle = app.handle().clone();
+            std::thread::spawn(move || loop {
+                widget::maintain(&handle);
+                std::thread::sleep(Duration::from_millis(500));
+            });
             Ok(())
         })
         .on_window_event(|window, event| {
+            if window.label() == widget::LABEL {
+                if let WindowEvent::Moved(position) = event {
+                    widget::moved(window.app_handle(), *position);
+                }
+            }
             // Closing the window keeps the app alive in the tray.
             if let WindowEvent::CloseRequested { api, .. } = event {
                 if window.label() == widget::LABEL {
@@ -1281,4 +1372,96 @@ fn main() {
         })
         .run(tauri::generate_context!())
         .expect("error while running AI Usage");
+}
+
+#[cfg(test)]
+mod profile_tests {
+    use super::*;
+
+    #[test]
+    fn codex_shows_remaining_by_default_and_remembers_the_choice() {
+        let mut settings: Settings = serde_json::from_str("{}").unwrap();
+        assert!(settings.codex_remaining);
+        settings.codex_remaining = false;
+        let reopened: Settings =
+            serde_json::from_slice(&serde_json::to_vec(&settings).unwrap()).unwrap();
+        assert!(!reopened.codex_remaining);
+    }
+
+    #[test]
+    fn removal_preserves_other_accounts_and_never_reuses_their_history() {
+        let mut settings: Settings = serde_json::from_value(serde_json::json!({
+            "providers": {"codex-2": {"name":"Personal"}, "codex-3": {"name":"Work"}},
+            "widget": {"providers":["codex", "codex-2", "codex-3", "claude-2"]}
+        }))
+        .unwrap();
+        settings.restore_profiles(None);
+        for id in [
+            "codex",
+            "claude",
+            "codex-1",
+            "codex-02",
+            "codex-99",
+            "../codex-2",
+        ] {
+            assert!(settings.remove_profile(id).is_err());
+        }
+        settings.remove_profile("codex-3").unwrap();
+        assert!(settings.remove_profile("codex-3").is_err());
+        assert!(!settings.providers.contains_key("codex-3"));
+        assert_eq!(settings.widget.providers, ["codex", "codex-2", "claude-2"]);
+        let mut reopened: Settings =
+            serde_json::from_slice(&serde_json::to_vec(&settings).unwrap()).unwrap();
+        reopened.restore_profiles(None);
+        assert_eq!(reopened.providers["codex-2"].name, "Personal");
+        assert!(!reopened.profile_ids().any(|id| id == "codex-3"));
+        reopened.remove_profile("codex-2").unwrap();
+        reopened.remove_profile("claude-2").unwrap();
+        assert_eq!(reopened.append_profile(ProviderKind::Codex), "codex-4");
+        assert_eq!(reopened.append_profile(ProviderKind::Claude), "claude-3");
+    }
+
+    #[test]
+    fn fresh_install_starts_with_one_unnamed_codex_and_can_grow() {
+        let mut settings = Settings::default();
+        settings.restore_profiles(None);
+        assert_eq!(
+            settings.profile_ids().collect::<Vec<_>>(),
+            ["claude", "codex"]
+        );
+        assert!(settings.providers.is_empty());
+        for n in 2..=25 {
+            let id = settings.append_profile(ProviderKind::Codex);
+            assert_eq!(id, format!("codex-{n}"));
+            assert!(settings.widget.providers.contains(&id));
+        }
+        let mut reopened: Settings =
+            serde_json::from_slice(&serde_json::to_vec(&settings).unwrap()).unwrap();
+        reopened.restore_profiles(None);
+        assert_eq!(
+            reopened
+                .profiles()
+                .filter(|p| p.kind == ProviderKind::Codex)
+                .count(),
+            25
+        );
+        assert_eq!(reopened.append_profile(ProviderKind::Codex), "codex-26");
+    }
+
+    #[test]
+    fn old_settings_recover_arbitrary_numbers_and_keep_visibility_and_names() {
+        let mut settings: Settings = serde_json::from_value(serde_json::json!({
+            "providers": {"codex-12": {"name":"Work"}, "codex-4": {"name":"Other"}},
+            "widget": {"providers":["codex", "codex-12", "codex-8", "codex-08"]}
+        }))
+        .unwrap();
+        settings.restore_profiles(None);
+        assert_eq!(
+            settings.profiles().map(|p| p.id()).collect::<Vec<_>>(),
+            ["claude", "codex", "codex-4", "codex-8", "codex-12"]
+        );
+        assert_eq!(settings.providers["codex-12"].name, "Work");
+        assert_eq!(settings.widget.providers, ["codex", "codex-12", "codex-8"]);
+        assert_eq!(settings.append_profile(ProviderKind::Codex), "codex-13");
+    }
 }

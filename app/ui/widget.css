@@ -39,13 +39,17 @@ body {
   background: transparent;
   overflow: hidden;
   user-select: none;
-  cursor: default;
+  cursor: grab;
 }
+body:active { cursor: grabbing; }
 #widget {
   display: inline-flex;
   flex-direction: column;
   gap: 6px;
   min-width: 190px;
+  /* Leave room for padding, border and the native window's two-pixel inset. */
+  max-height: 580px;
+  overflow-y: auto;
   padding: 8px 10px;
   border-radius: 12px;
   background: rgb(var(--bg-rgb) / var(--bg-alpha));
@@ -55,14 +59,11 @@ body {
   text-shadow: var(--shadow);
   border: 1px solid transparent;
 }
-body.moving #widget {
-  border: 1px dashed rgb(255 255 255 / 0.7);
-  cursor: move;
-}
 .row { display: grid; grid-template-columns: max-content 1fr; gap: 3px 8px; align-items: center; }
+.provider-name { min-width: 16px; max-width: 120px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .identity { min-width: 16px; display: flex; gap: 3px; align-items: center; color: var(--muted); font-size: 10px; }
 .row img { width: 16px; height: 16px; filter: drop-shadow(0 1px 1px rgb(0 0 0 / 0.6)); }
-#rows { display: grid; grid-template-columns: max-content 1fr; }
+#rows { display: grid; grid-template-columns: max-content 1fr; flex: none; }
 #rows > .row { grid-template-columns: subgrid; grid-column: 1 / -1; }
 .empty { grid-column: 1 / -1; }
 .line { display: flex; align-items: center; gap: 6px; white-space: nowrap; }
@@ -71,13 +72,12 @@ body.moving #widget {
 .fill { height: 100%; background: var(--ok); }
 .fill.warn { background: var(--warn); }
 .fill.danger { background: var(--danger); }
+.line .pct.danger { color: var(--danger); }
 .pct { width: 32px; text-align: right; font-weight: 600; font-variant-numeric: tabular-nums; }
 .when { color: var(--muted); font-size: 11px; font-variant-numeric: tabular-nums; min-width: 36px; }
 #sessions { display: flex; gap: 10px; font-size: 11px; color: var(--muted); }
 #sessions:empty { display: none; }
 #sessions .waiting { color: var(--danger); font-weight: 700; }
-#move-hint { display: none; font-size: 10px; color: var(--muted); text-align: center; }
-body.moving #move-hint { display: block; }
 .empty { color: var(--muted); font-size: 11px; }
 #sessions.list { display: grid; gap: 2px; border-top: 1px solid var(--track); padding-top: 5px; }
 /* max-content columns let the widget grow to fit names (it shrink-wraps). */

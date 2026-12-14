@@ -52,6 +52,7 @@ button {
 .fill { height: 100%; border-radius: 3px; background: var(--ok); }
 .fill.warn { background: var(--warn); }
 .fill.danger { background: var(--danger); }
+.window strong.danger { color: var(--danger); }
 .muted { color: var(--muted); font-size: 11px; }
 .status { color: var(--muted); font-size: 12px; }
 h2.section { font-size: 11px; text-transform: uppercase; letter-spacing: .06em; color: var(--muted); margin: 12px 0 6px; }
@@ -146,6 +147,19 @@ input[type="range"] { width: 55%; accent-color: var(--ok); }
 .conn .login { display: grid; gap: 6px; font-size: 12px; background: var(--bg); border-radius: 8px; padding: 8px; }
 .conn .login .line { color: var(--muted); font-size: 11px; overflow-wrap: anywhere; }
 .conn .row { display: flex; gap: 6px; align-items: center; }
+.conn .row.profile-tools { flex-wrap: wrap; }
+.conn [data-act="remove"] { margin-left: auto; color: color-mix(in srgb, var(--danger) 75%, var(--text)); }
+#remove-profile {
+  width: min(380px, 92vw); padding: 18px; border: 1px solid var(--track);
+  border-radius: 12px; color: var(--text); background: var(--card); line-height: 1.45;
+  overflow-wrap: anywhere; box-shadow: 0 10px 36px #0003;
+}
+#remove-profile::backdrop { background: #0006; }
+#remove-profile h2 { margin: 0; font-size: 15px; }
+#remove-profile > div { display: flex; justify-content: flex-end; flex-wrap: wrap; gap: 8px; }
+#remove-profile button { height: 28px; }
+#remove-error { color: var(--danger); }
+#remove-confirm { background: #b82c27; color: white; }
 .conn input[type="text"], .conn input[type="password"], .conn input[type="email"] {
   flex: 1; min-width: 0; font: inherit; font-size: 12px; padding: 3px 6px; color: var(--text);
   background: var(--card); border: 1px solid var(--track); border-radius: 6px;

@@ -81,4 +81,20 @@ impl Profile {
             )
         }
     }
+
+    /// Usage credentials can be independent of the running CLI's sessions.
+    /// Keep `home()` unchanged so hooks and native desktop tracking still
+    /// follow the active Codex sessions for the first profile.
+    pub fn credential_home(&self) -> Option<PathBuf> {
+        if self.kind == ProviderKind::Codex && self.number == 1 {
+            Some(
+                crate::sessions::state_dir()?
+                    .parent()?
+                    .join("codex-accounts")
+                    .join("codex"),
+            )
+        } else {
+            self.home()
+        }
+    }
 }

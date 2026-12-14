@@ -89,8 +89,8 @@ impl Agent {
     fn command(&self, cli: &Path, args: &[&str]) -> Result<Command, String> {
         let mut command = Command::new(cli);
         command.env("PATH", cli_locate::child_path(cli));
-        if self.profile.number > 1 {
-            let home = prepare_home(&self.profile)?;
+        if self.profile.number > 1 || self.profile.kind == ProviderKind::Codex {
+            let home = prepare_home(self.profile.credential_home())?;
             command.env(self.profile.kind.config_env(), &home);
             match self.profile.kind {
                 ProviderKind::Claude => {
@@ -136,8 +136,8 @@ fn shell_quote(value: &str) -> String {
     format!("'{}'", value.replace('\'', quote))
 }
 
-fn prepare_home(profile: &Profile) -> Result<PathBuf, String> {
-    let home = profile.home().ok_or("Profile directory unavailable")?;
+fn prepare_home(home: Option<PathBuf>) -> Result<PathBuf, String> {
+    let home = home.ok_or("Profile directory unavailable")?;
     let mut dir = std::fs::DirBuilder::new();
     dir.recursive(true);
     #[cfg(unix)]
@@ -227,6 +227,8 @@ struct LoginEvent {
 
 #[tauri::command]
 pub fn start_login(app: AppHandle, provider: String) -> Result<(), String> {
+    let logins = app.state::<Logins>();
+    let mut running = logins.0.lock().unwrap();
     let agent = Agent::new(registered_profile(&app, &provider)?);
     let cli = cli_locate::find(agent.cli()).ok_or_else(|| {
         tf(
@@ -235,8 +237,6 @@ pub fn start_login(app: AppHandle, provider: String) -> Result<(), String> {
         )
     })?;
 
-    let logins = app.state::<Logins>();
-    let mut running = logins.0.lock().unwrap();
     if running.contains_key(&provider) {
         return Ok(());
     }
@@ -333,8 +333,8 @@ pub fn cancel_login(app: AppHandle, provider: String) {
     }
 }
 
-/// Signs out through the agent's CLI, which removes the credentials the usage
-/// provider reads — and so also signs the CLI itself out.
+/// Signs out only the chosen credential profile. The first Claude profile
+/// still shares its regular CLI login; all Codex usage profiles are isolated.
 #[tauri::command]
 pub async fn logout(app: AppHandle, provider: String) -> Result<(), String> {
     let agent = Agent::new(registered_profile(&app, &provider)?);
@@ -366,6 +366,96 @@ pub async fn logout(app: AppHandle, provider: String) -> Result<(), String> {
     }
 }
 
+// Only remove the selected login and our own hooks. These directories can
+// also hold transcripts, project settings and other tools' hooks.
+fn clean_profile(profile: &Profile) -> std::io::Result<()> {
+    let home = profile
+        .credential_home()
+        .ok_or_else(|| std::io::Error::other("Missing profile directory"))?;
+    let active = Profile {
+        kind: profile.kind,
+        number: 1,
+    }
+    .home();
+    validate_home(&home, active.as_deref())?;
+    let target = hook_install::target(&profile.id())
+        .ok_or_else(|| std::io::Error::other("Missing hook directory"))?;
+    if target.config_path.is_symlink() {
+        return Err(std::io::Error::other("Unexpected hook configuration link"));
+    }
+    hook_install::uninstall(&target)?;
+    #[cfg(target_os = "macos")]
+    if profile.kind == ProviderKind::Claude {
+        ai_usage_core::providers::Claude::remove_profile_login(profile)?;
+    }
+    remove_login_file(&home, profile.kind)
+}
+
+fn validate_home(home: &Path, active: Option<&Path>) -> std::io::Result<()> {
+    if home.is_symlink() || home.parent().is_some_and(Path::is_symlink) {
+        return Err(std::io::Error::other("Unexpected profile directory link"));
+    }
+    if home.try_exists()? {
+        if let Some(active) = active {
+            if active.try_exists()? && home.canonicalize()? == active.canonicalize()? {
+                return Err(std::io::Error::other("Profile directory is in active use"));
+            }
+        }
+    }
+    Ok(())
+}
+
+fn remove_login_file(home: &Path, kind: ProviderKind) -> std::io::Result<()> {
+    let file = match kind {
+        ProviderKind::Codex => "auth.json",
+        ProviderKind::Claude => ".credentials.json",
+    };
+    match std::fs::remove_file(home.join(file)) {
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
+        result => result,
+    }
+}
+
+#[tauri::command]
+pub async fn remove_profile(app: AppHandle, provider: String) -> Result<(), String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let snapshot = app.state::<crate::Snapshot>();
+        // Match poll_usage's lock order so an in-flight request cannot put
+        // the removed account back into the widget or usage cache.
+        let mut poller = snapshot.poller.lock().unwrap();
+        let settings = {
+            let logins = app.state::<Logins>();
+            let running = logins.0.lock().unwrap();
+            if running.contains_key(&provider) {
+                return Err(ai_usage_core::i18n::t("conn.finish_in_browser"));
+            }
+            let mut current = snapshot.settings.lock().unwrap();
+            let mut updated = current.clone();
+            let profile = updated.remove_profile(&provider)?;
+            updated
+                .save_after(&app, || clean_profile(&profile))
+                .map_err(|e| e.to_string())?;
+            *current = updated.clone();
+            updated
+        };
+        poller.forget(&provider);
+        let usage = {
+            let mut usage = snapshot.usage.lock().unwrap();
+            usage.retain(|u| u.provider != provider);
+            usage.clone()
+        };
+        let _ = app.emit("settings-updated", &settings);
+        let _ = app.emit("usage-updated", &usage);
+        crate::api::broadcast(&app, "usage", &usage);
+        drop(poller);
+        crate::poll_sessions(&app);
+        crate::update_tray(&app);
+        Ok(())
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
 /// Turns live session hooks on or off. The hooks run this app's own
 /// executable (`<app> hook <provider>`), so no separate CLI is needed.
 #[tauri::command]
@@ -375,7 +465,7 @@ pub fn set_hooks(app: AppHandle, provider: String, enabled: bool) -> Result<(), 
         .ok_or_else(|| tf("err.unknown_provider", &[("id", &provider)]))?;
     if enabled {
         if profile.number > 1 {
-            prepare_home(&profile)?;
+            prepare_home(profile.home())?;
         }
         let exe = std::env::current_exe().map_err(|e| e.to_string())?;
         let exe = exe.canonicalize().unwrap_or(exe);
@@ -420,6 +510,47 @@ fn strip_ansi(line: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn clean_only_the_selected_login_and_allow_already_disconnected_profiles() {
+        use std::fs;
+        let home = std::env::temp_dir().join(format!(
+            "ai-usage-removal-{}-{}",
+            std::process::id(),
+            chrono::Utc::now().timestamp_nanos_opt().unwrap()
+        ));
+        fs::create_dir(&home).unwrap();
+        struct Cleanup(PathBuf);
+        impl Drop for Cleanup {
+            fn drop(&mut self) {
+                let _ = fs::remove_dir_all(&self.0);
+            }
+        }
+        let _cleanup = Cleanup(home.clone());
+        for file in [
+            "auth.json",
+            ".credentials.json",
+            "history.jsonl",
+            "config.toml",
+        ] {
+            fs::write(home.join(file), "test").unwrap();
+        }
+        assert!(validate_home(&home, Some(&home)).is_err());
+        #[cfg(unix)]
+        {
+            let link = home.join("link");
+            std::os::unix::fs::symlink(&home, &link).unwrap();
+            assert!(validate_home(&link, None).is_err());
+        }
+        remove_login_file(&home, ProviderKind::Codex).unwrap();
+        assert!(!home.join("auth.json").exists());
+        remove_login_file(&home, ProviderKind::Codex).unwrap();
+        assert!(home.join(".credentials.json").exists());
+        remove_login_file(&home, ProviderKind::Claude).unwrap();
+        assert!(!home.join(".credentials.json").exists());
+        assert!(home.join("history.jsonl").exists());
+        assert!(home.join("config.toml").exists());
+    }
 
     #[test]
     fn extracts_url_and_strips_colors() {

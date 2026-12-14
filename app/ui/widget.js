@@ -7,6 +7,7 @@ let sessions = [];
 let levels = { session: [80, 95], weekly: [80, 95] };
 let sessionsMode = "summary";
 let visible = ["claude", "codex"];
+let providerSettings = {};
 const shown = (list) => list.filter((x) => visible.includes(x.provider));
 
 function escapeHtml(s) {
@@ -36,12 +37,14 @@ function shortLabel(w) {
   return t("short.days", { n: w.days });
 }
 
-function line(w) {
+function line(provider, w) {
   const k = shortLabel(w);
-  return `<div class="line">
+  const pct = displayPercent(provider, w.used_percent);
+  const hint = providerGroup(provider) === "codex" ? ` title="${escapeHtml(codexPercentText(pct))}"` : "";
+  return `<div class="line"${hint}>
     <span class="k">${escapeHtml(k)}</span>
-    <span class="bar"><span class="fill ${severity(w.used_percent, w.key)}" style="display:block;width:${w.used_percent}%"></span></span>
-    <span class="pct">${w.used_percent.toFixed(0)}%</span>
+    <span class="bar"><span class="fill ${severity(w.used_percent, w.key)}" style="display:block;width:${pct}%"></span></span>
+    <span class="pct${pct === 0 && w.used_percent >= 100 ? " danger" : ""}">${pct.toFixed(0)}%</span>
     <span class="when">${left(w.resets_at)}</span>
   </div>`;
 }
@@ -62,9 +65,13 @@ function render() {
           const icon = providerIcon(p.provider);
           const group = providerGroup(p.provider);
           const number = p.provider !== group || counts.get(group) > 1 ? profileNumber(p.provider) : "";
-          return `<div class="row"><span class="identity" title="${escapeHtml(p.display_name)}">
+          const name = providerSettings[p.provider]?.name?.trim();
+          const identity = name
+            ? `<span class="provider-name" title="${escapeHtml(p.display_name)}">${escapeHtml(name)}</span>`
+            : `<span class="identity" title="${escapeHtml(p.display_name)}">
             <img src="${icon}" alt="${escapeHtml(p.display_name)}" />${number ? `<span aria-hidden="true">${escapeHtml(number)}</span>` : ""}
-          </span><div>${windows.map(line).join("")}</div></div>`;
+          </span>`;
+          return `<div class="row">${identity}<div>${windows.map((w) => line(p.provider, w)).join("")}</div></div>`;
         })
         .join("")
     : `<div class="empty">${escapeHtml(t("widget.no_data"))}</div>`;
@@ -129,6 +136,8 @@ function fit() {
 }
 
 function applySettings(s) {
+  codexRemaining = s.codex_remaining ?? true;
+  providerSettings = s.providers ?? {};
   levels = { session: s.alert_session, weekly: s.alert_weekly };
   sessionsMode = s.widget.sessions;
   visible = s.widget.providers ?? visible;
@@ -150,18 +159,12 @@ function applySettings(s) {
   render();
 }
 
-// Move mode: drag with the mouse, double click pins it again.
-listen("widget-moving", (e) => {
-  document.body.classList.toggle("moving", e.payload);
-  fit();
-});
+// Native move events save the position automatically after dragging settles.
 document.addEventListener("mousedown", (e) => {
-  if (document.body.classList.contains("moving") && e.button === 0 && e.detail === 1) {
-    getCurrentWindow().startDragging();
+  if (e.button === 0 && e.detail === 1 && e.target.closest("#widget")) {
+    e.preventDefault();
+    getCurrentWindow().startDragging().catch(console.error);
   }
-});
-document.addEventListener("dblclick", () => {
-  if (document.body.classList.contains("moving")) invoke("set_widget_moving", { moving: false });
 });
 
 listen("usage-updated", (e) => {

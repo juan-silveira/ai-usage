@@ -110,11 +110,33 @@ pub struct BarItem {
     pub tooltip: String,
 }
 
+// Always choose the window from its raw usage before changing how it is displayed.
+fn display_percent(id: &str, used: f64, codex_remaining: bool) -> f64 {
+    let remaining =
+        codex_remaining && Profile::parse(id).is_some_and(|p| p.kind == ProviderKind::Codex);
+    (if remaining { 100.0 - used } else { used }).round()
+}
+
+fn percent_text(id: &str, used: f64, codex_remaining: bool) -> String {
+    let pct = display_percent(id, used, codex_remaining);
+    if Profile::parse(id).is_some_and(|p| p.kind == ProviderKind::Codex) {
+        let key = if codex_remaining {
+            "percent.left_value"
+        } else {
+            "percent.used_value"
+        };
+        i18n::tf(key, &[("pct", &pct)])
+    } else {
+        format!("{pct:.0}%")
+    }
+}
+
 pub fn items(
     usage: &[ProviderUsage],
     sessions: &[Session],
     format: BarFormat,
     reset: BarReset,
+    codex_remaining: bool,
     providers: &BTreeMap<String, ProviderBar>,
     now: DateTime<Utc>,
 ) -> Vec<BarItem> {
@@ -139,13 +161,14 @@ pub fn items(
             if !config.show {
                 continue;
             }
+            let display = |used| display_percent(&p.provider, used, codex_remaining);
             let pct = |key: &str| {
                 windows
                     .iter()
                     .find(|w| w.key == key)
-                    .map(|w| w.used_percent.round())
+                    .map(|w| display(w.used_percent))
             };
-            let Some(peak) = p.peak_percent().map(f64::round) else {
+            let Some(peak) = p.peak_percent().map(display) else {
                 continue;
             };
             let value = match format {
@@ -191,7 +214,7 @@ pub fn items(
                 id: p.provider.clone(),
                 icon,
                 label: parts.join(" "),
-                tooltip: provider_tooltip(p),
+                tooltip: provider_tooltip(p, codex_remaining),
             });
         }
     }
@@ -206,7 +229,7 @@ pub fn items(
             } else {
                 String::new()
             },
-            tooltip: summary_tooltip(usage, n),
+            tooltip: summary_tooltip(usage, n, codex_remaining),
         });
     }
     items
@@ -243,22 +266,28 @@ fn reset_text(w: &UsageWindow, mode: BarReset, now: DateTime<Utc>) -> Option<Str
     }
 }
 
-fn provider_tooltip(p: &ProviderUsage) -> String {
+fn provider_tooltip(p: &ProviderUsage, codex_remaining: bool) -> String {
     let mut lines = vec![p.display_name.clone()];
     if let ProviderStatus::Ok { windows } = &p.status {
-        lines.extend(
-            windows
-                .iter()
-                .map(|w| format!("{}: {:.0}%", w.label, w.used_percent)),
-        );
+        lines.extend(windows.iter().map(|w| {
+            format!(
+                "{}: {}",
+                w.label,
+                percent_text(&p.provider, w.used_percent, codex_remaining)
+            )
+        }));
     }
     lines.join("\n")
 }
 
-fn summary_tooltip(usage: &[ProviderUsage], waiting: usize) -> String {
+fn summary_tooltip(usage: &[ProviderUsage], waiting: usize, codex_remaining: bool) -> String {
     let mut lines = vec!["AI Usage".to_string()];
     lines.extend(usage.iter().map(|p| match p.peak_percent() {
-        Some(pct) => format!("{}: {pct:.0}%", p.display_name),
+        Some(pct) => format!(
+            "{}: {}",
+            p.display_name,
+            percent_text(&p.provider, pct, codex_remaining)
+        ),
         None => format!("{}: —", p.display_name),
     }));
     if waiting > 0 {
@@ -318,6 +347,7 @@ mod tests {
             &[],
             BarFormat::Peak,
             BarReset::Off,
+            true,
             &BTreeMap::new(),
             Utc::now(),
         );
@@ -325,7 +355,7 @@ mod tests {
             .iter()
             .map(|i| (i.id.as_str(), i.label.as_str()))
             .collect();
-        assert_eq!(labels, [("claude", "17%"), ("codex", "40%")]);
+        assert_eq!(labels, [("claude", "17%"), ("codex", "60%")]);
         assert!(items.iter().all(|i| i.icon.is_some()));
     }
 
@@ -353,6 +383,7 @@ mod tests {
             &[waiting_session("claude")],
             BarFormat::SessionWeekly,
             BarReset::Off,
+            true,
             &cfg,
             Utc::now(),
         );
@@ -374,6 +405,7 @@ mod tests {
             &[],
             BarFormat::SessionWeekly,
             BarReset::Remaining,
+            true,
             &BTreeMap::new(),
             now,
         );
@@ -387,11 +419,45 @@ mod tests {
             &[waiting_session("codex")],
             BarFormat::Off,
             BarReset::Off,
+            true,
             &BTreeMap::new(),
             Utc::now(),
         );
         assert_eq!(items.len(), 1);
         assert_eq!(items[0].id, APP_ITEM);
         assert_eq!(items[0].label, "⚠1");
+    }
+
+    #[test]
+    fn codex_extra_account_inverts_each_window_without_changing_peak_or_reset() {
+        let now = Utc::now();
+        let mut u = usage("codex-7", 30.0, 90.0);
+        if let ProviderStatus::Ok { windows } = &mut u.status {
+            windows[0].resets_at = Some(now + chrono::Duration::minutes(20));
+            windows[1].resets_at = Some(now + chrono::Duration::days(3));
+        }
+        let cfg = BTreeMap::from([("codex-7".into(), ProviderBar::default())]);
+        let bar = |format, remaining| {
+            items(
+                std::slice::from_ref(&u),
+                &[],
+                format,
+                BarReset::Remaining,
+                remaining,
+                &cfg,
+                now,
+            )
+        };
+        assert_eq!(
+            bar(BarFormat::SessionWeekly, true)[0].label,
+            "70/10% · 20min"
+        );
+        assert_eq!(bar(BarFormat::Peak, true)[0].label, "10% · 3d0h");
+        assert_eq!(
+            bar(BarFormat::SessionWeekly, false)[0].label,
+            "30/90% · 20min"
+        );
+        assert!(bar(BarFormat::Off, true)[0].tooltip.contains("10"));
+        assert_eq!(u.peak_percent(), Some(90.0));
     }
 }

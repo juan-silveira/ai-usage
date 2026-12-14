@@ -12,6 +12,10 @@ use serde::{Deserialize, Serialize};
 pub const REPO: &str = "juan-silveira/ai-usage";
 pub const CURRENT: &str = env!("CARGO_PKG_VERSION");
 
+pub fn custom_build() -> bool {
+    CURRENT.contains("-widget.")
+}
+
 #[derive(Debug, Clone, Serialize)]
 pub struct UpdateInfo {
     pub version: String,
@@ -33,6 +37,9 @@ struct Release {
 
 /// `Ok(None)` when up to date or the repo has no releases yet.
 pub fn check() -> Result<Option<UpdateInfo>, String> {
+    if custom_build() {
+        return Ok(None);
+    }
     let url = format!("https://api.github.com/repos/{REPO}/releases/latest");
     let response = ureq::AgentBuilder::new()
         .timeout(Duration::from_secs(15))
@@ -69,7 +76,7 @@ fn parse(version: &str) -> Vec<u64> {
 }
 
 fn is_newer(candidate: &str, current: &str) -> bool {
-    parse(candidate) > parse(current)
+    !current.contains("-widget.") && parse(candidate) > parse(current)
 }
 
 #[cfg(test)]
@@ -82,5 +89,11 @@ mod tests {
         assert!(is_newer("0.10.0", "0.9.9"));
         assert!(!is_newer("v0.1.0", "0.1.0"));
         assert!(!is_newer("0.0.9", "0.1.0"));
+    }
+
+    #[test]
+    fn official_releases_do_not_replace_custom_widget_builds() {
+        assert!(!is_newer("v0.3.7", "0.3.6-widget.1"));
+        assert!(is_newer("v0.3.7", "0.3.6"));
     }
 }

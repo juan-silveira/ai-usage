@@ -55,12 +55,17 @@ function renderProvider(p) {
   if (p.status === "ok") {
     body = p.windows
       .map(
-        (w) => `
+        (w) => {
+          const pct = displayPercent(p.provider, w.used_percent);
+          const text = providerGroup(p.provider) === "codex" ? codexPercentText(pct) : `${pct.toFixed(0)}%`;
+          const level = severity(w.used_percent, w.key);
+          return `
         <div class="window">
-          <div class="row"><span>${escapeHtml(w.label)}</span><strong>${w.used_percent.toFixed(0)}%</strong></div>
-          <div class="bar"><div class="fill ${severity(w.used_percent, w.key)}" style="width:${w.used_percent}%"></div></div>
+          <div class="row"><span>${escapeHtml(w.label)}</span><strong class="${pct === 0 ? level : ""}">${escapeHtml(text)}</strong></div>
+          <div class="bar"><div class="fill ${level}" style="width:${pct}%"></div></div>
           <div class="muted">${resetText(w.resets_at)}</div>
-        </div>`
+        </div>`;
+        }
       )
       .join("");
   } else {
@@ -72,7 +77,7 @@ function renderProvider(p) {
       body += `<button class="text" data-connection="${escapeHtml(p.provider)}">${escapeHtml(t(p.status === "token_expired" ? "conn.reconnect" : "conn.connect"))}</button>`;
     }
   }
-  return `<section class="card"><h2>${escapeHtml(p.display_name)} ${plan}</h2>${body}${staleNotice(p)}</section>`;
+  return `<section class="card"><h2>${escapeHtml(accountLabel(p.provider))} ${plan}</h2>${body}${staleNotice(p)}</section>`;
 }
 
 function renderLimits() {
@@ -127,7 +132,7 @@ function renderTabs() {
         const usage = latest.filter((p) => providerGroup(p.provider) === id && p.status === "ok")
           .reduce((peak, p) => peakPercent(p) > (peakPercent(peak) ?? -1) ? p : peak, null);
         const pct = peakPercent(usage);
-        const pctBadge = pct == null ? "" : `<span class="pct ${worstSeverity(usage)}">${pct.toFixed(0)}%</span>`;
+        const pctBadge = pct == null ? "" : `<span class="pct ${worstSeverity(usage)}">${displayPercent(id, pct).toFixed(0)}%</span>`;
         const label = PROVIDERS[id].name;
         return tab(id, label, pctBadge + alertBadge(waiting(id)), providerIcon(id));
       })
@@ -257,18 +262,24 @@ document.querySelectorAll("[data-preview]").forEach((btn) =>
 
 let barSettings = null;
 
+function accountLabel(id) {
+  const name = barSettings?.providers[id]?.name?.trim();
+  return name ? `${profileName(id)} · ${name}` : profileName(id);
+}
+
 /** Mirrors bar.rs so the preview matches what the panel will show. */
 function barPreview(id, cfg) {
   const usage = latest.find((p) => p.provider === id);
   let value = "—";
-  if (usage?.status === "ok") {
+  if (usage?.status === "ok" && usage.windows.length) {
+    const shown = (used) => Math.round(displayPercent(id, used));
     const pct = (k) => usage.windows.find((w) => w.key === k)?.used_percent;
     const peak = Math.max(...usage.windows.map((w) => w.used_percent));
     const f = barSettings.bar_format;
-    if (f === "session") value = `${Math.round(pct("session") ?? peak)}%`;
+    if (f === "session") value = `${shown(pct("session") ?? peak)}%`;
     else if (f === "session_weekly" && pct("session") != null && pct("weekly") != null)
-      value = `${Math.round(pct("session"))}/${Math.round(pct("weekly"))}%`;
-    else value = `${Math.round(peak)}%`;
+      value = `${shown(pct("session"))}/${shown(pct("weekly"))}%`;
+    else value = `${shown(peak)}%`;
   }
   if (usage?.status === "ok" && barSettings.bar_reset !== "off") {
     const f = barSettings.bar_format;
@@ -326,8 +337,18 @@ function renderProviderBar() {
     .join("");
 }
 
-function saveProviderBar(id) {
-  invoke("set_provider_bar", { provider: id, config: barSettings.providers[id] });
+async function saveProviderBar(id) {
+  try {
+    await invoke("set_provider_bar", { provider: id, config: barSettings.providers[id] });
+  } catch (err) {
+    barSettings = await invoke("get_settings");
+    renderProviderBar();
+    alert(String(err));
+  }
+  const field = document.querySelector(`#connections [data-provider="${CSS.escape(id)}"] [data-field="name"]`);
+  if (field && field !== document.activeElement) field.value = barSettings.providers[id].name;
+  renderLimits();
+  renderWidgetProviders();
 }
 
 const providerBar = document.getElementById("provider-bar");
@@ -375,12 +396,18 @@ levelInputs.forEach((input) =>
 // Updates: banner on the main view, status and manual check in settings.
 const updateBanner = document.getElementById("update-banner");
 const updateStatus = document.getElementById("update-status");
+let customBuild = false;
 function showUpdate(status) {
+  customBuild = status.custom_build ?? customBuild;
+  checkUpdates.disabled = customBuild;
+  document.getElementById("check-now").disabled = customBuild;
   const u = status.update;
   updateBanner.hidden = !u;
   if (u) document.getElementById("update-text").textContent = t("update.banner", { version: u.version });
   const { current, error } = status;
-  updateStatus.textContent = error
+  updateStatus.textContent = customBuild
+    ? t("update.custom_build", { current })
+    : error
     ? t("update.status_error", { current, error })
     : u
       ? t("update.status_available", { current, version: u.version })
@@ -430,39 +457,35 @@ invoke("get_update").then((status) => {
 });
 
 const widgetEnabled = document.getElementById("widget-enabled");
-const widgetMove = document.getElementById("widget-move");
+const widgetReset = document.getElementById("widget-reset-position");
 const widgetOpacity = document.getElementById("widget-opacity");
-let widgetMoving = false;
 
 function renderWidgetControls() {
-  widgetMove.disabled = !widgetEnabled.checked;
-  widgetMove.textContent = t(widgetMoving ? "widget.pin" : "widget.move");
-  widgetMove.classList.toggle("active", widgetMoving);
+  widgetReset.disabled = !widgetEnabled.checked;
 }
 widgetEnabled.addEventListener("change", async () => {
   widgetEnabled.disabled = true;
   try {
     await invoke("set_widget_enabled", { enabled: widgetEnabled.checked });
-    widgetMoving = false;
     renderWidgetControls();
   } finally {
     widgetEnabled.disabled = false;
   }
 });
-widgetMove.addEventListener("click", () => invoke("set_widget_moving", { moving: !widgetMoving }));
+widgetReset.addEventListener("click", () => invoke("reset_widget_position"));
 widgetOpacity.addEventListener("input", () =>
   invoke("set_widget_opacity", { opacity: Number(widgetOpacity.value) / 100 })
 );
-listen("widget-moving", (e) => {
-  widgetMoving = e.payload;
-  renderWidgetControls();
-});
 
 invoke("get_settings").then((settings) => {
   widgetEnabled.checked = settings.widget.enabled;
   widgetOpacity.value = Math.round(settings.widget.opacity * 100);
   renderWidgetControls();
   barSettings = settings;
+  codexRemaining = settings.codex_remaining ?? true;
+  codexPercent.value = codexRemaining ? "remaining" : "used";
+  renderConnections();
+  renderWidgetProviders();
   barReset.value = settings.bar_reset;
   levels = { session: settings.alert_session, weekly: settings.alert_weekly };
   levelInputs.forEach((input) => (input.value = levels[input.dataset.window].join(", ")));
@@ -492,6 +515,22 @@ invoke("get_usage").then((usage) => {
 
 // ---------- Theme ----------
 const themeSelect = document.getElementById("theme");
+const codexPercent = document.getElementById("codex-percent");
+codexPercent.addEventListener("change", async () => {
+  codexPercent.disabled = true;
+  try {
+    const remaining = codexPercent.value === "remaining";
+    await invoke("set_codex_remaining", { remaining });
+    codexRemaining = remaining;
+    render();
+    renderProviderBar();
+  } catch (err) {
+    codexPercent.value = codexRemaining ? "remaining" : "used";
+    alert(String(err));
+  } finally {
+    codexPercent.disabled = false;
+  }
+});
 function applyTheme(theme) {
   if (theme === "system") delete document.documentElement.dataset.theme;
   else document.documentElement.dataset.theme = theme;
@@ -528,13 +567,11 @@ function connStatus(id) {
 
 function renderConnections() {
   const root = document.getElementById("connections");
-  if (!connections.length) return;
-  // Don't wipe a code being typed. Only while it has text: the code
-  // field stays focused (and empty) after sending, and the list must still
-  // update when the sign-in finishes.
+  if (!connections.length || !barSettings) return;
+  // Background refreshes must not replace a field while it's being edited.
   const typing = document.activeElement;
   if (root.contains(typing) && typing.tagName === "INPUT"
-      && typing.dataset.field === "code" && typing.value) return;
+      && (typing.dataset.field === "name" || (typing.dataset.field === "code" && typing.value))) return;
   root.innerHTML = connections
     .map((c) => {
       const st = connStatus(c.provider);
@@ -567,7 +604,7 @@ function renderConnections() {
           : "";
       const logoutBox = login.confirmLogout
         ? `<div class="login">
-            <span>${escapeHtml(t("conn.logout_confirm", { name: c.name })).replace(
+            <span>${escapeHtml(t(c.family === "codex" ? "conn.profile_logout_confirm" : "conn.logout_confirm", { name: accountLabel(c.provider) })).replace(
               "{command}", `<code>${c.family === "claude" ? "claude auth logout" : "codex logout"}</code>`
             )}</span>
             <div class="row">
@@ -602,12 +639,19 @@ function renderConnections() {
           </div>
           ${action}
         </div>
+        <label class="row"><span class="muted">${escapeHtml(t("bar.name"))}</span>
+          <input type="text" data-field="name" maxlength="16" autocomplete="off"
+            aria-label="${escapeHtml(t("bar.name"))} · ${escapeHtml(c.name)}"
+            placeholder="${escapeHtml(c.name)}" value="${escapeHtml(barSettings.providers[c.provider]?.name ?? "")}" />
+        </label>
         ${loginBox}${logoutBox}${install}
         <label class="pref"><span><input type="checkbox" data-act="hooks" ${c.hooks_installed ? "checked" : ""} ${c.cli_path ? "" : "disabled"} />
           ${escapeHtml(t("conn.hooks"))}</span></label>
-        ${c.launch_command && c.cli_path ? `<div class="row">
+        ${c.provider !== c.family ? `<div class="row profile-tools">
+          ${c.launch_command && c.cli_path ? `
           <span class="muted">${escapeHtml(t("conn.terminal"))}</span>
-          <button class="text" data-act="copy-launch">${escapeHtml(t("conn.copy"))}</button>
+          <button class="text" data-act="copy-launch">${escapeHtml(t("conn.copy"))}</button>` : ""}
+          <button class="text" data-act="remove" ${c.login_running ? "disabled" : ""}>${escapeHtml(t("conn.remove"))}</button>
         </div>` : ""}
       </div>`;
     })
@@ -620,13 +664,48 @@ async function loadConnections() {
   renderWidgetProviders();
 }
 
+const removeDialog = document.getElementById("remove-profile");
+const removeCancel = document.getElementById("remove-cancel");
+const removeConfirm = document.getElementById("remove-confirm");
+const removeError = document.getElementById("remove-error");
+removeCancel.addEventListener("click", () => removeDialog.close());
+removeDialog.addEventListener("cancel", (e) => {
+  if (removeConfirm.disabled) e.preventDefault();
+});
+removeConfirm.addEventListener("click", async () => {
+  if (!removeDialog.open || removeConfirm.disabled) return;
+  const provider = removeDialog.dataset.provider;
+  removeCancel.disabled = removeConfirm.disabled = true;
+  removeError.hidden = true;
+  try {
+    await invoke("remove_profile", { provider });
+  } catch (err) {
+    removeError.textContent = `${t("conn.remove_failed")} ${err}`;
+    removeError.hidden = false;
+    return;
+  } finally {
+    removeCancel.disabled = removeConfirm.disabled = false;
+  }
+  removeDialog.close();
+  delete loginState[provider];
+  barSettings = await invoke("get_settings");
+  await loadConnections();
+  renderProviderBar();
+});
+
 document.getElementById("connections").addEventListener("click", async (e) => {
   const act = e.target.dataset.act;
   const row = e.target.closest(".conn");
   if (!act || !row || act === "hooks") return;
   const provider = row.dataset.provider;
   const conn = connections.find((c) => c.provider === provider);
-  if (act === "login") {
+  if (act === "remove") {
+    if (!conn || conn.provider === conn.family || conn.login_running) return;
+    removeDialog.dataset.provider = provider;
+    removeError.hidden = true;
+    document.getElementById("remove-message").textContent = t("conn.remove_confirm", { name: accountLabel(provider) });
+    removeDialog.showModal();
+  } else if (act === "login") {
     loginState[provider] = {};
     try {
       await invoke("start_login", { provider });
@@ -670,7 +749,19 @@ document.getElementById("connections").addEventListener("click", async (e) => {
   }
 });
 
+document.getElementById("connections").addEventListener("keydown", (e) => {
+  if (e.target.dataset.field === "name" && e.key === "Enter" && !e.isComposing) e.target.blur();
+});
 document.getElementById("connections").addEventListener("change", async (e) => {
+  if (e.target.dataset.field === "name") {
+    const id = e.target.closest(".conn").dataset.provider;
+    const name = e.target.value.trim();
+    e.target.value = name;
+    barSettings.providers[id].name = name;
+    renderProviderBar();
+    await saveProviderBar(id);
+    return;
+  }
   if (e.target.dataset.act !== "hooks") return;
   const provider = e.target.closest(".conn").dataset.provider;
   try {
@@ -703,11 +794,13 @@ addProfiles.addEventListener("click", async (e) => {
   if (!button || button.disabled) return;
   button.disabled = true;
   try {
-    await invoke("add_profile", { provider: button.dataset.addProfile });
-    const [settings] = await Promise.all([invoke("get_settings"), loadConnections()]);
-    barSettings = settings;
+    const id = await invoke("add_profile", { provider: button.dataset.addProfile });
+    barSettings = await invoke("get_settings");
+    await loadConnections();
     renderProviderBar();
-    renderWidgetProviders();
+    const row = document.querySelector(`#connections [data-provider="${CSS.escape(id)}"]`);
+    row?.scrollIntoView({ block: "nearest" });
+    row?.querySelector('[data-field="name"]')?.focus();
   } catch (err) {
     alert(t("conn.profile_error", { error: err }));
   } finally {
@@ -774,7 +867,7 @@ let widgetShown = [];
 function renderWidgetProviders() {
   widgetProviders.innerHTML = connections.map((c) => c.provider)
     .map((id) => `<label><input type="checkbox" data-provider="${escapeHtml(id)}" ${widgetShown.includes(id) ? "checked" : ""} />
-      ${providerIcon(id) ? `<img src="${providerIcon(id)}" alt="" />` : ""}${escapeHtml(profileName(id))}</label>`)
+      ${providerIcon(id) ? `<img src="${providerIcon(id)}" alt="" />` : ""}${escapeHtml(accountLabel(id))}</label>`)
     .join("");
 }
 widgetProviders.addEventListener("change", (e) => {

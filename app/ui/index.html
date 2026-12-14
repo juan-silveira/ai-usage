@@ -54,6 +54,13 @@
           <option value="dark" data-i18n="theme.dark"></option>
         </select>
       </label>
+      <label class="pref">
+        <span data-i18n="percent.codex"></span>
+        <select id="codex-percent">
+          <option value="remaining" data-i18n="percent.remaining"></option>
+          <option value="used" data-i18n="percent.used"></option>
+        </select>
+      </label>
     </section>
     </div>
     <div class="group">
@@ -152,7 +159,7 @@
     <section class="card prefs">
       <div class="pref">
         <label><input type="checkbox" id="widget-enabled" /> <span data-i18n="widget.enabled"></span></label>
-        <button id="widget-move" class="text"></button>
+        <button id="widget-reset-position" class="text" data-i18n="widget.reset_position"></button>
       </div>
       <div class="pref wrap">
         <span data-i18n="widget.providers"></span>
@@ -201,6 +208,15 @@
     </section>
     </div>
     </div>
+    <dialog id="remove-profile" aria-labelledby="remove-title" aria-describedby="remove-message">
+      <h2 id="remove-title" data-i18n="conn.remove"></h2>
+      <p id="remove-message"></p>
+      <p id="remove-error" role="alert" hidden></p>
+      <div>
+        <button class="text" id="remove-cancel" data-i18n="conn.cancel" autofocus></button>
+        <button class="text" id="remove-confirm" data-i18n="conn.remove"></button>
+      </div>
+    </dialog>
     <script src="profiles.js"></script>
     <script src="i18n.js" data-main="main.js"></script>
   </body>

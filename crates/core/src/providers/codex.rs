@@ -33,7 +33,9 @@ impl Codex {
     }
 
     fn auth_path(&self) -> Option<PathBuf> {
-        self.profile.home().map(|home| home.join("auth.json"))
+        self.profile
+            .credential_home()
+            .map(|home| home.join("auth.json"))
     }
 }
 
@@ -177,6 +179,28 @@ fn parse_usage(body: &Value) -> ProviderStatus {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn each_usage_account_has_credentials_separate_from_the_active_codex() {
+        let active = std::env::var_os("CODEX_HOME")
+            .map(PathBuf::from)
+            .or_else(|| dirs::home_dir().map(|home| home.join(".codex")))
+            .unwrap()
+            .join("auth.json");
+        let mut paths = std::collections::HashSet::new();
+        for n in 1..=25 {
+            let id = if n == 1 {
+                "codex".to_owned()
+            } else {
+                format!("codex-{n}")
+            };
+            let path = Codex::new(Profile::parse(&id).unwrap())
+                .auth_path()
+                .unwrap();
+            assert_ne!(path, active, "usage must not follow the active Codex login");
+            assert!(paths.insert(path), "duplicate credential path for {id}");
+        }
+    }
 
     #[test]
     fn classifies_windows_by_length() {

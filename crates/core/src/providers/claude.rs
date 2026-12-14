@@ -95,7 +95,7 @@ fn load_credentials(provider: &Claude) -> Option<Credentials> {
 
 /// Claude Code uses a separate Keychain service for each explicit storage directory.
 #[cfg(target_os = "macos")]
-fn read_keychain(profile: &Profile) -> Option<String> {
+fn keychain_service(profile: &Profile) -> Option<String> {
     use sha2::{Digest, Sha256};
 
     let directory = if profile.number == 1 {
@@ -104,20 +104,56 @@ fn read_keychain(profile: &Profile) -> Option<String> {
     } else {
         Some(profile.home()?.into_os_string())
     };
-    let service = match directory.filter(|dir| !dir.is_empty()) {
+    Some(match directory.filter(|dir| !dir.is_empty()) {
         Some(dir) => {
             let hash = format!("{:x}", Sha256::digest(dir.as_encoded_bytes()));
             format!("Claude Code-credentials-{}", &hash[..8])
         }
         None => "Claude Code-credentials".into(),
-    };
-    let out = std::process::Command::new("security")
+    })
+}
+
+#[cfg(target_os = "macos")]
+fn read_keychain(profile: &Profile) -> Option<String> {
+    let service = keychain_service(profile)?;
+    let out = std::process::Command::new("/usr/bin/security")
         .args(["find-generic-password", "-s", &service, "-w"])
         .output()
         .ok()?;
     out.status
         .success()
         .then(|| String::from_utf8_lossy(&out.stdout).trim().to_string())
+}
+
+#[cfg(target_os = "macos")]
+impl Claude {
+    /// Only the per-directory login of an additional Claude profile.
+    pub fn remove_profile_login(profile: &Profile) -> std::io::Result<()> {
+        let service = keychain_service(profile)
+            .filter(|s| {
+                profile.kind == super::ProviderKind::Claude
+                    && profile.number > 1
+                    && s.starts_with("Claude Code-credentials-")
+                    && Some(s)
+                        != keychain_service(&Profile {
+                            kind: profile.kind,
+                            number: 1,
+                        })
+                        .as_ref()
+            })
+            .ok_or_else(|| std::io::Error::other("Invalid Claude login directory"))?;
+        let result = std::process::Command::new("/usr/bin/security")
+            .args(["delete-generic-password", "-s", &service])
+            .output()?;
+        // errSecItemNotFound (-25300) truncated to the process exit code.
+        if result.status.success() || result.status.code() == Some(44) {
+            Ok(())
+        } else {
+            Err(std::io::Error::other(
+                String::from_utf8_lossy(&result.stderr).into_owned(),
+            ))
+        }
+    }
 }
 
 #[cfg(not(target_os = "macos"))]
